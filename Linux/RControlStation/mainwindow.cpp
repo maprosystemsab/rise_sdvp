@@ -3241,10 +3241,23 @@ void MainWindow::stateReceived(quint8 id, CAR_STATE state)
 
     const QPair<int,int> fw = qMakePair(static_cast<int>(state.fw_major), static_cast<int>(state.fw_minor));
     const QPair<int,int> senasteKanda = mSupportedFirmwares.isEmpty() ? qMakePair(0, 0) : mSupportedFirmwares.last();
-    if (!mSupportedFirmwares.contains(fw) && fw.first == senasteKanda.first && fw.second > senasteKanda.second) {
-        // Granskningen 2026-11-24 H5: en nyare 30.x (t.ex. flashad före RCS-uppdateringen)
-        // kopplades ner, mitt i körningen. Nu en varning en gång per version, utan ruta som
-        // måste klickas bort, och anslutningen ligger kvar.
+    const bool kand = mSupportedFirmwares.contains(fw);
+    const bool nyare = !kand && (fw.first > senasteKanda.first || (fw.first == senasteKanda.first && fw.second > senasteKanda.second));
+    if (!kand && !nyare) {
+        // Äldre eller på annat sätt okänd firmware: som förut.
+        on_disconnectButton_clicked();
+        QMessageBox::warning(this, "Unsupported Firmware",
+                             "This version of RControlStation is not compatible with the "
+                             "firmware of the connected car. Update RControlStation, the car "
+                             "firmware or both.");
+        return;
+    }
+    if (nyare) {
+        // En firmware nyare än listan (även en ny huvudversion, t.ex. 31.x mot en RCS som
+        // slutar på 30.x) kopplas inte ner: körning och övervakning fungerar, men
+        // inställningarna (MAIN_CONFIG) skrivs inte, eftersom formatet kan ha ändrats.
+        // Varning en gång per version, utan ruta som måste klickas bort. Så behöver
+        // RControlStation inte uppdateras bara för att roboten fått ny firmware.
         static QSet<QString> varnade;
         const QString namn = QString("%1.%2").arg(fw.first).arg(fw.second);
         if (!varnade.contains(namn)) {
@@ -3252,31 +3265,21 @@ void MainWindow::stateReceived(quint8 id, CAR_STATE state)
             qWarning().noquote() << "Bil" << id << "har firmware" << namn << "som är nyare än denna RCS känner till";
             QMessageBox *m = new QMessageBox(QMessageBox::Warning, "Nyare firmware",
                                              QString("Bil %1 har firmware %2, nyare än denna RControlStation känner till "
-                                                     "(senast %3.%4). Anslutningen behålls, men uppdatera RControlStation.")
+                                                     "(senast %3.%4). Du kan köra och övervaka som vanligt, men "
+                                                     "inställningar skrivs inte till bilen (Write) förrän "
+                                                     "RControlStation är uppdaterad.")
                                              .arg(id).arg(namn).arg(senasteKanda.first).arg(senasteKanda.second),
                                              QMessageBox::Ok, this);
             m->setAttribute(Qt::WA_DeleteOnClose);
             m->setModal(false);
             m->show();
         }
-        for(QList<CarInterface*>::Iterator it_car = mCars.begin();it_car < mCars.end();it_car++) {
-            CarInterface *car = *it_car;
-            if (car->getId() == id || car->getId() == 0) {
-                car->setStateData(state);
-            }
-        }
-    } else if (!mSupportedFirmwares.contains(fw)) {
-        on_disconnectButton_clicked();
-        QMessageBox::warning(this, "Unsupported Firmware",
-                             "This version of RControlStation is not compatible with the "
-                             "firmware of the connected car. Update RControlStation, the car "
-                             "firmware or both.");
-    } else {
-        for(QList<CarInterface*>::Iterator it_car = mCars.begin();it_car < mCars.end();it_car++) {
-            CarInterface *car = *it_car;
-            if (car->getId() == id || car->getId() == 0) {
-                car->setStateData(state);
-            }
+    }
+    for(QList<CarInterface*>::Iterator it_car = mCars.begin();it_car < mCars.end();it_car++) {
+        CarInterface *car = *it_car;
+        if (car->getId() == id || car->getId() == 0) {
+            car->setSkrivsparr(nyare);
+            car->setStateData(state);
         }
     }
 }

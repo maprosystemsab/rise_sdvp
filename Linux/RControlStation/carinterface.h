@@ -69,6 +69,10 @@ public:
     void toggleCameraFullscreen();
     void showAutoPilotConfiguration();
     QPair<int,int> getFirmwareVersion();
+    /// Sätts av huvudfönstret vid varje tillståndspaket: true = bilens firmware är nyare än
+    /// den här RControlStation känner till, och då skrivs inga inställningar (MAIN_CONFIG)
+    /// till kortet, varken med Write eller automatiskt, eftersom formatet kan ha ändrats.
+    void setSkrivsparr(bool sparr);
 
     bool getResetApOnEmergencyStop() const;
     void setResetApOnEmergencyStop(bool value);
@@ -157,6 +161,10 @@ private:
     ImageWidget *mFullscreenImage;
     MAIN_CONFIG mConfigLast;
     QPair<int,int> mFirmwareVersion;
+    bool mSkrivsparr = false;           // nyare firmware än RCS känner till: skriv inga inställningar
+    bool mFirmwareBedomd = false;       // huvudfönstret har sett bilens firmwareversion
+    bool mAutoSkrivVantar = false;      // den automatiska GPS-rättningen väntar på att firmwaren blir känd
+    MAIN_CONFIG mAutoSkrivConf;
     QElapsedTimer mApAndradAvForaren; // H7: senaste gången AP-rutan ändrades härifrån
 
     void getConfGui(MAIN_CONFIG &conf);

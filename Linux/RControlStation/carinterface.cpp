@@ -537,6 +537,18 @@ void CarInterface::setFirmwareVersion(QPair<int,int> firmwareVersion)
     mFirmwareVersion = firmwareVersion;
 }
 
+void CarInterface::setSkrivsparr(bool sparr)
+{
+    mSkrivsparr = sparr;
+    mFirmwareBedomd = true;
+    if (mAutoSkrivVantar) {
+        mAutoSkrivVantar = false;
+        if (!sparr && mPacketInterface) {
+            mPacketInterface->setConfiguration(mId, mAutoSkrivConf, 3);
+        }
+    }
+}
+
 void CarInterface::timerSlot()
 {   
 }
@@ -647,7 +659,14 @@ void CarInterface::configurationReceived(quint8 id, MAIN_CONFIG config)
             mConfigLast = config;
             setConfGui(config);
 
-            if (mPacketInterface) {
+            // Skrivs bara till en firmware som den här RControlStation känner till. Har
+            // tillståndet (med firmwareversionen) inte kommit än väntar skrivningen på det.
+            if (mSkrivsparr) {
+                mAutoSkrivVantar = false;
+            } else if (!mFirmwareBedomd) {
+                mAutoSkrivVantar = true;
+                mAutoSkrivConf = config;
+            } else if (mPacketInterface) {
                 mPacketInterface->setConfiguration(mId, config, 3);
             }
         } else {
@@ -791,6 +810,15 @@ void CarInterface::on_confWriteButton_clicked()
         QMessageBox::warning(this, "Configuration",
                              "You must read the configuration at least once before writing it. "
                              "Otherwise everything would be set to 0.");
+        return;
+    }
+
+    if (mSkrivsparr) {
+        QMessageBox::warning(this, "Nyare firmware",
+                             QString("Bilen har firmware %1.%2, som är nyare än den här RControlStation känner till. "
+                                     "Inställningarna skrivs inte, eftersom formatet kan ha ändrats. "
+                                     "Uppdatera RControlStation och försök igen.")
+                             .arg(mFirmwareVersion.first).arg(mFirmwareVersion.second));
         return;
     }
 
