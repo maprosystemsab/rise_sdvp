@@ -1388,6 +1388,15 @@ QList<LocPoint> RouteMagic::fillConvexPolygonWithZigZag(QList<LocPoint> bounds, 
 {
     QList<LocPoint> route;
 
+    // Granskningen 2026-11-24 M9: tom gräns eller udda Visit Every slog förut i en assert
+    // (krasch i felsökningsbygget, odefinierat beteende annars).
+    if (bounds.size() < 3 || spacing <= 0.0) {
+        return route;
+    }
+    if (visitEveryX > 0 && visitEveryX % 2 != 0) {
+        visitEveryX++;
+    }
+
     // 1. resize bounds to ensure spacing (if applicable). TODO: not sure if helpful
 //    if (distanceTowardsBounds)
 //        bounds = getShrinkedConvexPolygon(bounds, spacing);
@@ -1420,7 +1429,9 @@ QList<LocPoint> RouteMagic::fillConvexPolygonWithZigZag(QList<LocPoint> bounds, 
     for (int i = 0; i < bounds.size() && baselineStartInBounds == -1; i++)
         if (bounds.at(i).getX() == baseline.first.getX() && bounds.at(i).getY() == baseline.first.getY())
             baselineStartInBounds = i;
-    assert(baselineStartInBounds > -1);
+    if (baselineStartInBounds < 0) {   // M9: förut assert
+        return QList<LocPoint>();
+    }
 
     QList<LocPoint> boundsStartingWithBaseline;
     for (int i = baselineStartInBounds; i < bounds.size(); i++)
@@ -1613,9 +1624,15 @@ QList<LocPoint> RouteMagic::fillConvexPolygonWithZigZag(QList<LocPoint> bounds, 
 QList<LocPoint> RouteMagic::fillConvexPolygonWithFramedZigZag(QList<LocPoint> bounds, double spacing, bool keepTurnsInBounds, double speed, double speedInTurns, int turnIntermediateSteps, int visitEveryX,
                                                               uint32_t setAttributesOnStraights, uint32_t setAttributesInTurns, double attributeDistanceAfterTurn, double attributeDistanceBeforeTurn)
 {
+    if (bounds.size() < 3) {   // M9
+        return QList<LocPoint>();
+    }
     QList<LocPoint> frame = getShrinkedConvexPolygon(bounds, spacing);
 
     QList<LocPoint> zigzag = fillConvexPolygonWithZigZag(frame, spacing, keepTurnsInBounds, speed, speedInTurns, turnIntermediateSteps, visitEveryX, setAttributesOnStraights, setAttributesInTurns, attributeDistanceAfterTurn, attributeDistanceBeforeTurn);
+    if (zigzag.isEmpty() || frame.isEmpty()) {   // M9: first() på tom lista kraschade
+        return zigzag;
+    }
 
     int pointIdx = getClosestPointInRoute(zigzag.first(), frame);
 

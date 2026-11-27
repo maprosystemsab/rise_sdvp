@@ -74,9 +74,9 @@ static void satt_lage(NS_LAGE lage, const char *text) {
 }
 
 static void stoppa(void) {
-	autopilot_set_active(false);
-	motor_rc_adv(NS_AKTIVITET_FART, 0.0);
-	motor_stop();
+	// 30.33 (granskningen H2): allt direkt, även en pågående bandvagnsvändning och
+	// styrmotorn (förut motor_rc_adv(fart 0), som ignoreras under vändningen).
+	motor_nodstopp();
 	generator_nodstopp();
 }
 

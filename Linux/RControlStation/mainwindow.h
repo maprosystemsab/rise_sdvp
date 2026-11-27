@@ -143,6 +143,7 @@ private slots:
     void pingRx(int time, QString msg);
     void pingError(QString msg, QString error);
     void enuRx(quint8 id, double lat, double lon, double height);
+    void enuStatusRx(quint8 id, double lat, double lon, double height, int satt);
     void nmeaGgaRx(int fields, NmeaServer::nmea_gga_info_t gga);
     void routePointAdded(LocPoint pos);
     void routePointSelected(LocPoint pos);
@@ -456,8 +457,15 @@ private:
     bool mHaveGga = false;
     // Nollpunkt vid anslutning: sätts på robotens första GPS-position (nmeaGgaRx),
     // så att kartan visar rätt var man än är, utan att välja gård först.
+    // Granskningen 2026-11-24 K2: sedan 30.33 bara när kortet saknar nollpunkt OCH RCS inte
+    // har någon, och bara på en RTK Fix-position.
     bool mAutoEnuRefPending = false;
+    // RCS har en fast nollpunkt (sparad från förra gången, gårdsval, bilens egen eller satt
+    // på RTK Fix): den skickas till ett kort som bara har sin inbyggda startpunkt.
+    bool mHarNollpunkt = false;
     void applyAutoEnuRef(double lat, double lon, double height);
+    CarInterface *carForMapBox();
+    bool bilLankTyst(int ms);
     void saveMapPosition(double lat, double lon);
     void adjustMapOffset();
     bool isRobAnt(const QString &ip) const;
@@ -498,6 +506,9 @@ private:
     QGroupBox *mGenBox = nullptr;
     QLabel *mGenLabel = nullptr;
     QPushButton *mGenButton = nullptr;
+    QPushButton *mGenAutoButton = nullptr;
+    QPushButton *mGenHoppaButton = nullptr;
+    bool mGenAuto = false;
     int mGenLage = -1;          // -1 = inget svar
     QElapsedTimer mGenSenast;
     void genVisa(const QByteArray &pkt);

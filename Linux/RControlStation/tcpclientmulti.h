@@ -20,6 +20,7 @@
 
 #include <QObject>
 #include <QTcpSocket>
+#include <QElapsedTimer>
 #include "packetinterface.h"
 
 class TcpClientMulti : public QObject
@@ -34,6 +35,8 @@ public:
     QString connectedIp();  // adressen till första anslutna maskinen, annars tom
     void disconnectAll();
     void sendAll(QByteArray data);
+    int reconnectStale(int ms);   // M8: antal anslutningar som kastades och ansluts om
+    qint64 maxMsSinceRx();        // M8: längsta tystnad bland anslutna, -1 = ingen ansluten
 
 signals:
     void stateChanged(QString msg, QString ip, bool isError);
@@ -47,9 +50,12 @@ private:
         TcpConn(QString ip, int port, TcpClientMulti *client) : QObject(client) {
             socket.abort();
             attempedip=ip;
+            mPort = port;
+            mClient = client;
             socket.connectToHost(ip, port);
 
             connect(&socket, &QTcpSocket::readyRead, [this]() {
+                mLastRx.restart();
                 while (socket.bytesAvailable() > 0) {
                     QByteArray data = socket.readAll();
                     packet.processData(data);
@@ -60,6 +66,7 @@ private:
                 // Stäng av Nagle: annars håller TCP små spakkommandon tills förra
                 // paketet kvitterats, och över 4G (300-500 ms) kom "släpp" en sekund för sent.
                 socket.setSocketOption(QAbstractSocket::LowDelayOption, 1);
+                mLastRx.restart();
                 emit client->stateChanged("TCP Connected", attempedip, false);
             });
 
@@ -117,6 +124,32 @@ private:
             return socket.isOpen();
         }
 
+        // Granskningen 2026-11-24 M8: en halvdöd TCP-anslutning (4G borta utan att någon
+        // sida stänger) ser öppen ut i ~15 min, och spakkommandon samlas i bufferten och kommer
+        // fram i en klump när länken återvänder. Har inget kommit på ms millisekunder: kasta
+        // anslutningen (och bufferten) och anslut på nytt.
+        bool reconnectIfStale(int ms) {
+            if (socket.state() != QAbstractSocket::ConnectedState || !mLastRx.isValid() ||
+                    mLastRx.elapsed() <= ms) {
+                return false;
+            }
+            const qint64 tyst = mLastRx.elapsed();
+            mLastRx.invalidate();
+            socket.abort();
+            emit mClient->stateChanged(QString("TCP: inget från bilen på %1 s, ansluter om").arg(tyst / 1000.0, 0, 'f', 1),
+                                       attempedip, false);
+            socket.connectToHost(attempedip, mPort);
+            return true;
+        }
+
+        // Ms sedan något kom från bilen, -1 = inte ansluten/okänt.
+        qint64 msSinceRx() const {
+            if (socket.state() != QAbstractSocket::ConnectedState || !mLastRx.isValid()) {
+                return -1;
+            }
+            return mLastRx.elapsed();
+        }
+
         QString ip() const {
             return attempedip;
         }
@@ -126,6 +159,9 @@ private:
         PacketInterface packet;
         QMetaObject::Connection discConn;
         QString attempedip;
+        int mPort = 0;
+        TcpClientMulti *mClient = nullptr;
+        QElapsedTimer mLastRx;
     };
 
     QVector<TcpConn*> mTcpConns;

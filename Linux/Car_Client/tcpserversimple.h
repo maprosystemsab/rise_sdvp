@@ -21,6 +21,7 @@
 #include <QObject>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QLocalSocket>
 #include "packet.h"
 
 class TcpServerSimple : public QObject
@@ -35,6 +36,8 @@ public:
     Packet *packet();
     bool usePacket() const;
     void setUsePacket(bool usePacket);
+    bool isClientConnected() const;
+    void dropClient();
 
 signals:
     void dataRx(const QByteArray &data);
@@ -52,6 +55,8 @@ private:
     QTcpSocket *mTcpSocket;
     Packet *mPacket;
     bool mUsePacket;
+    bool mRos2Pa;
+    QLocalSocket *mRos2Socket;
 
     void sendMessageToRos2(const QByteArray& data);
     void enableKeepalive(QTcpSocket *socket);

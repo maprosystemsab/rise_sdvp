@@ -142,6 +142,7 @@ private slots:
     void lageknappLampaTick();
     void kursTick();
     void hinderTick();
+    void lankTick();
 //    QString processCommand(QByteArray &data);
 
 private:
@@ -203,6 +204,16 @@ private:
     // [255][146][yaw*1e6][noggrannhet*1e6] fem gånger per sekund. Utan filen händer inget.
     QTimer *mKursTimer = nullptr;
 
+    // Länkvakt mot RControlStation (se lankTick i carclient.cpp).
+    QTimer *mLankTimer = nullptr;
+    QElapsedTimer mRcsSenast;      // senaste paket över TCP från RCS
+    bool mRcsHarSkickat = false;   // RCS har skickat något sedan anslutningen
+    bool mLankStoppad = false;     // stopp skickat, väntar på trafik igen
+    void lankStopp(const QString &orsak);
+    int mSetIdKvar = 0;            // set_id_quiet kvar att skicka efter serieanslutning
+    QString mLogDir;
+    void loggRotera();
+
     // Hinderstopp med lidarn i RCS-läget (MP101 med Livox, autorobot lidarenhet skriver
     // /run/lidar: "<fram_m> <bak_m> <paus> <sikt> <unix-s>"). Påslaget när
     // /etc/robotd/lidarstopp finns (innehåll = stoppavstånd i m, standard 2,0). Ser lidarn
@@ -215,6 +226,8 @@ private:
     bool mHinderPa = false;
     bool mHinder = false;          // gasen framåt helt spärrad
     double mHinderFaktor = 1.0;    // 0..1, gasen framåt multipliceras med den
+    double mHinderAvstFaktor = 1.0; // som ovan men utan gräsläget: spärrar autopilotstart
+    QString mHinderOrsak;          // varför (till föraren när autopilotstarten spärras)
     double mHinderStoppM = 2.0;    // autopiloten av
     bool mApOnskad = false;        // senaste kommandot från RCS/robotd: autopiloten på
     bool mApVantar = false;        // lidarn håller autopiloten stilla, startas igen vid fritt

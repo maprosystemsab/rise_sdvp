@@ -31,6 +31,8 @@
 #define EEPROM_BASE_MAINCONF		1000
 // Egna variabler utanför MAIN_CONFIG (RCS Write rör dem inte).
 #define EEPROM_AUTOCENTRERING		2000
+#define EEPROM_DIFF_HJULBAS			2001	// mm (30.30, differentialen)
+#define EEPROM_DIFF_SPARVIDD		2002	// mm
 
 // Global variables
 MAIN_CONFIG main_config;
@@ -68,6 +70,8 @@ void conf_general_init(void) {
 	// Tabellen har plats för sizeof(MAIN_CONFIG) poster men MAIN_CONFIG använder
 	// bara hälften. Måste stå i tabellen för att följa med när EEPROM-sidan byts.
 	VirtAddVarTab[sizeof(MAIN_CONFIG) / 2] = EEPROM_AUTOCENTRERING;
+	VirtAddVarTab[sizeof(MAIN_CONFIG) / 2 + 1] = EEPROM_DIFF_HJULBAS;
+	VirtAddVarTab[sizeof(MAIN_CONFIG) / 2 + 2] = EEPROM_DIFF_SPARVIDD;
 
 	FLASH_Unlock();
 	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
@@ -105,6 +109,31 @@ bool conf_general_store_autocentrering(bool on) {
 			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 	utils_sys_lock_cnt();
 	bool ok = EE_WriteVariable(EEPROM_AUTOCENTRERING, on ? 1 : 0) == FLASH_COMPLETE;
+	utils_sys_unlock_cnt();
+	return ok;
+}
+
+/**
+ * Differentialens hjulbas och spårvidd (m), sparade i styrkortet med `diff hjulbas/sparvidd`.
+ * Aldrig sparat = false (firmwarens standardvärden gäller, t.ex. mk1).
+ */
+bool conf_general_diff_matt(float *hjulbas, float *sparvidd) {
+	uint16_t hb, sv;
+	if (EE_ReadVariable(EEPROM_DIFF_HJULBAS, &hb) != 0 || EE_ReadVariable(EEPROM_DIFF_SPARVIDD, &sv) != 0 ||
+			hb < 200 || hb > 5000 || sv < 200 || sv > 5000) {
+		return false;
+	}
+	*hjulbas = (float)hb / 1000.0f;
+	*sparvidd = (float)sv / 1000.0f;
+	return true;
+}
+
+bool conf_general_store_diff_matt(float hjulbas, float sparvidd) {
+	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
+			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
+	utils_sys_lock_cnt();
+	bool ok = EE_WriteVariable(EEPROM_DIFF_HJULBAS, (uint16_t)(hjulbas * 1000.0f + 0.5f)) == FLASH_COMPLETE;
+	ok = EE_WriteVariable(EEPROM_DIFF_SPARVIDD, (uint16_t)(sparvidd * 1000.0f + 0.5f)) == FLASH_COMPLETE && ok;
 	utils_sys_unlock_cnt();
 	return ok;
 }
@@ -148,7 +177,9 @@ void conf_general_get_default_main_config(MAIN_CONFIG *conf) {
 
 	conf->uwb_max_corr = 0.1;
 
-	conf->ap_repeat_routes = true;
+	// 30.33 (granskningen M3): av som standard. På slutar autopiloten aldrig: efter sista
+	// punkten kör den diagonalt till första punkten och börjar om.
+	conf->ap_repeat_routes = false;
 	conf->ap_base_rad = 0.8;
 	conf->ap_rad_time_ahead = 0.8;
 	conf->ap_mode_time = false;
@@ -187,7 +218,7 @@ void conf_general_get_default_main_config(MAIN_CONFIG *conf) {
 	conf->vehicle.degreeinterval = 68;
 	conf->vehicle.sensorcentre = 580;
 	conf->vehicle.deadband = 0.05;
-	conf->vehicle.heartbeat_maxtime = 3.0;
+	conf->vehicle.heartbeat_maxtime = 1.0;	// 31.1: förut 3,0 s. RCS skickar CMD_HEARTBEAT var 300:e ms, robotd likaså.
 
 	conf->vehicle.actuators = 4;
 	conf->vehicle.actuator[0].type = 0; // AT_VESCMOTOR
@@ -287,7 +318,8 @@ void conf_general_get_default_main_config(MAIN_CONFIG *conf) {
 //		conf->vehicle.steering_range = 0;
 	conf->vehicle.axis_distance = 1.45;
 	conf->vehicle.steering_max_angle_rad = atanf(conf->vehicle.axis_distance / 1.5);
-	conf->vehicle.steering_max_angle_rad =
+	// 30.33 (granskningen M13): här stod `steering_max_angle_rad =` utan värde, så raden
+	// nedan satte även största styrvinkeln till hjuldiametern (0,47 rad).
 	conf->vehicle.wheel_diam = 0.47;
 //	conf->vehicle.wheel_diam = 0.8;
 	conf->gps_ant_x = 0; // TODO: IMU_ROT_180 sign?

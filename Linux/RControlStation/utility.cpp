@@ -404,6 +404,11 @@ double angle_difference_rad(double angle1, double angle2) {
 bool uploadRouteHelper(PacketInterface *packetInterface, int carId, QList<LocPoint> route)
 {
     bool ok = true;
+    // Styrkortet rymmer högst 1999 punkter; längre rutter förstördes tyst (granskningen 2026-11-24 H4).
+    if (route.size() > 1999) {
+        qWarning() << "Rutten har" << route.size() << "punkter, styrkortet rymmer högst 1999: laddas inte upp";
+        return false;
+    }
     int len = route.size();
     int ind = 0;
     for (ind = 0;ind < len;ind += 5) {
@@ -427,6 +432,11 @@ bool uploadRouteHelper(PacketInterface *packetInterface, int carId, QList<LocPoi
 bool replaceRouteHelper(PacketInterface *packetInterface, int carId, QList<LocPoint> route)
 {
     bool ok = true;
+    // Styrkortet rymmer högst 1999 punkter; längre rutter förstördes tyst (granskningen 2026-11-24 H4).
+    if (route.size() > 1999) {
+        qWarning() << "Rutten har" << route.size() << "punkter, styrkortet rymmer högst 1999: laddas inte upp";
+        return false;
+    }
     bool first = true;
     int len = route.size();
     int ind = 0;

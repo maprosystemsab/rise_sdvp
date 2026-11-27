@@ -54,6 +54,11 @@ public:
     // "Vinkelgivare: 2500 mV, vinkel 3.2 grader, OK" -> vinkel och om givaren är OK.
     static bool parseAngle(const QString &text, double &deg, bool &ok);
 
+    // Procent ur spänningen enligt maskinens batteriinställning (Batteri och fordon…).
+    double batteryPercent(double v);
+    // Procenten som statusrutan visar (vilospänning/förbrukning), < 0 = inte känd än.
+    double percent() const { return mPercent; }
+
     void stateReceived(quint8 id, const CAR_STATE &state);
     void packetReceived(quint8 id, quint8 cmd, const QByteArray &pkt);
     // Var 500:e ms: räknar fram värdena, skriver körloggen. Ger frågor att skicka
@@ -71,7 +76,6 @@ public:
 private:
     void startLog();
     void writeLog();
-    double batteryPercent(double v);
 
     VehicleConfig mCfg;
     quint8 mCarId = 0;

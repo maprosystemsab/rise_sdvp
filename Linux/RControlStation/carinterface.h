@@ -19,6 +19,7 @@
 #define CARINTERFACE_H
 
 #include <QWidget>
+#include <functional>
 #include <QVector>
 #include <QTimer>
 #include <QUdpSocket>
@@ -47,6 +48,9 @@ public:
     void setID(int id);
     int getId();
     void setCtrlKbOff();   // bocka ur Keyboard control (dosan låst)
+    void addExtraButton(QWidget *w);   // knapp under Restart Car Client (MainWindow lägger dit sina)
+    // Batteriprocenten i nederkanten räknas som i statusrutan (maskinens batteriinställning).
+    void setBatteryPercentFunc(std::function<double(double)> f) { mBattProcent = f; }
     bool pollData();
     void setPollData(bool poll);
     bool updateRouteFromMap();
@@ -124,6 +128,9 @@ private slots:
     void onRestartServiceButtonClicked();
 
 private:
+    std::function<double(double)> mBattProcent;
+    QString mBattFarg;   // senaste färgen på batteristapeln
+    QString mTempFarg;   // och på VESC-temperaturens
 
     Ui::CarInterface *ui;
     MapWidget *mMap;
@@ -150,6 +157,7 @@ private:
     ImageWidget *mFullscreenImage;
     MAIN_CONFIG mConfigLast;
     QPair<int,int> mFirmwareVersion;
+    QElapsedTimer mApAndradAvForaren; // H7: senaste gången AP-rutan ändrades härifrån
 
     void getConfGui(MAIN_CONFIG &conf);
     void setConfGui(MAIN_CONFIG &conf);

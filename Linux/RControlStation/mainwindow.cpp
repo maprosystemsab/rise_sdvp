@@ -21,6 +21,7 @@
 #include <QLatin1String>
 #include <QDebug>
 #include <cmath>
+#include <QSet>
 #include <array>
 #include <algorithm>
 #include <QMessageBox>
@@ -257,8 +258,10 @@ MainWindow::MainWindow(QWidget *parent) :
     ui->mapWidgetFields->setMousePressEventHandler([this](QMouseEvent *e) {
         ui->mapWidgetFields->mousePressEventFields(e);
     });
+    // Granskningen 2026-11-24 H6: släppet gick förut till tryckhanteraren, så ett klick
+    // räknades två gånger och vald punkt nollställdes aldrig.
     ui->mapWidgetFields->setMouseReleaseEventHandler([this](QMouseEvent *e) {
-        ui->mapWidgetFields->mousePressEventFields(e);
+        ui->mapWidgetFields->mouseReleaseEventFields(e);
     });
 
     ui->mapWidgetFields->setWheelEventHandler([this](QWheelEvent *e) {
@@ -269,7 +272,7 @@ MainWindow::MainWindow(QWidget *parent) :
         ui->mapWidgetAnalysis->mousePressEventAnalysis(e);
     });
     ui->mapWidgetAnalysis->setMouseReleaseEventHandler([this](QMouseEvent *e) {
-        ui->mapWidgetAnalysis->mousePressEventFields(e);
+        ui->mapWidgetAnalysis->mouseReleaseEventFields(e);
     });
 
     ui->mapWidgetAnalysis->setWheelEventHandler([this](QWheelEvent *e) {
@@ -291,7 +294,7 @@ MainWindow::MainWindow(QWidget *parent) :
             this, &MainWindow::onAnalysisSelectionChanged);
 
     ui->mapWidgetAnalysisResult->setMouseReleaseEventHandler([this](QMouseEvent *e) {
-        ui->mapWidgetAnalysisResult->mousePressEventFields(e);
+        ui->mapWidgetAnalysisResult->mouseReleaseEventFields(e);   // H6: släppet är inget nytt klick
     });
 
     ui->mapWidgetAnalysisResult->setWheelEventHandler([this](QWheelEvent *e) {
@@ -320,7 +323,7 @@ MainWindow::MainWindow(QWidget *parent) :
         mMapWidgetFileAdmin->mousePressEventFields(e);
     });
     mMapWidgetFileAdmin->setMouseReleaseEventHandler([this](QMouseEvent *e) {
-        mMapWidgetFileAdmin->mousePressEventFields(e);
+        mMapWidgetFileAdmin->mouseReleaseEventFields(e);   // H6: släppet är inget nytt klick
     });
     mMapWidgetFileAdmin->setWheelEventHandler([this](QWheelEvent *e) {
         mMapWidgetFileAdmin->wheelEventFields(e);
@@ -373,6 +376,11 @@ MainWindow::MainWindow(QWidget *parent) :
     mSupportedFirmwares.append(qMakePair(30, 27)); // + elverk med fjärrstart (CMD_GENERATOR 152)
     mSupportedFirmwares.append(qMakePair(30, 28)); // + elverkets varmladdning
     mSupportedFirmwares.append(qMakePair(30, 29)); // + elverkets laddström i batteriström
+    mSupportedFirmwares.append(qMakePair(30, 30)); // + elverkets överspänningsskydd
+    mSupportedFirmwares.append(qMakePair(30, 31)); // + laddström 35 A med förlusträttning, spänning från Maxim+, nödstoppsmeddelande
+    mSupportedFirmwares.append(qMakePair(30, 32)); // + elverkets tidsöverslag rättat, spänningsvakt, stoppvakt, mjuk laddström
+    mSupportedFirmwares.append(qMakePair(30, 33)); // + heartbeat bara från förarens trafik, nödstopp stoppar allt, nollpunkt/ruttgräns/autopiloträttningar
+    mSupportedFirmwares.append(qMakePair(31, 1)); // ny huvudversion 31: som 30.33, heartbeat 1,0 s som grundvärde
 
     ui->mapStreamNmeaFollowBox->setChecked(true);
 
@@ -417,14 +425,8 @@ MainWindow::MainWindow(QWidget *parent) :
         mStatusBoxLabel->setTextFormat(Qt::RichText);
         mStatusBoxLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
         statusLayout->addWidget(mStatusBoxLabel);
-        QPushButton *vehicleButton = new QPushButton("Batteri och fordon…", statusBox);
-        vehicleButton->setToolTip("Batterityp, celler, kapacitet och största styrvinkel för maskinen du är ansluten till");
-        connect(vehicleButton, &QPushButton::clicked, this, &MainWindow::openVehicleSettings);
-        statusLayout->addWidget(vehicleButton, 0, Qt::AlignLeft);
-        QPushButton *angleButton = new QPushButton("Kalibrera styrvinkel…", statusBox);
-        angleButton->setToolTip("Vinkelgivaren: rakt fram, fullt höger och fullt vänster. Sparas i styrkortet.");
-        connect(angleButton, &QPushButton::clicked, this, &MainWindow::calibrateSteeringAngle);
-        statusLayout->addWidget(angleButton, 0, Qt::AlignLeft);
+        // Batteri och fordon, Kalibrera styrvinkel och Justera flygfoto ligger på bilens flik
+        // under Restart Car Client (addCar), så att statusrutan får plats.
         mAutoCenterButton = new QPushButton("Autocentrering", statusBox);
         connect(mAutoCenterButton, &QPushButton::clicked, this, [this]() {
             if (mAutoCenterLage < 1 || mAutoCenterLage > 3) {
@@ -462,10 +464,6 @@ MainWindow::MainWindow(QWidget *parent) :
             }
         });
         grasTimer->start(1000);
-        QPushButton *mapOffsetButton = new QPushButton("Justera flygfoto…", statusBox);
-        mapOffsetButton->setToolTip("Flytta flygfotot så att det stämmer med RTK-positionen (fotona ligger ofta 1–3 m fel)");
-        connect(mapOffsetButton, &QPushButton::clicked, this, &MainWindow::adjustMapOffset);
-        statusLayout->addWidget(mapOffsetButton, 0, Qt::AlignLeft);
         // Fråga styrkortet om läget varje sekund (CMD_GET_VINKEL är bara läsning,
         // nollställer inte säkerhetstiden).
         QTimer *autoCenterTimer = new QTimer(this);
@@ -502,8 +500,9 @@ MainWindow::MainWindow(QWidget *parent) :
         if (s.contains("senasteLat") && s.contains("senasteLon")) {
             double lat = s.value("senasteLat").toDouble();
             double lon = s.value("senasteLon").toDouble();
-            ui->mapLiveWidget->setEnuRef(lat, lon, 0);
+            ui->mapLiveWidget->setEnuRef(lat, lon, s.value("senasteHojd", 0.0).toDouble());
             ui->mapLiveWidget->moveView(0.0, 0.0);
+            mHarNollpunkt = true;   // fast nollpunkt från förra gången (K2)
             qDebug() << "Kartan startar på senaste position:" << lat << lon;
         }
         ui->mapLiveWidget->setOsmOffset(s.value("fotoOster", 0.0).toDouble(),
@@ -520,6 +519,10 @@ MainWindow::MainWindow(QWidget *parent) :
     {
         QSettings s("RControlStation", "redskap");
         ui->boundsFillSpacingSpinBox->setValue(s.value("zigzagBredd", 2.4).toDouble());
+        // H8: minsta vändradie per dator (maskinen man brukar köra), 0 = ingen kontroll.
+        ui->minTurnRadiusSpinBox->setValue(s.value("minVandradie", 2.6).toDouble());
+        connect(ui->minTurnRadiusSpinBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+                this, [](double v) { QSettings("RControlStation", "redskap").setValue("minVandradie", v); });
         ui->implementWidthLineEdit->setText(s.value("bredd", "2.4").toString());
         ui->implementLengthLineEdit->setText(s.value("langd", "3.4").toString());
         connect(ui->boundsFillSpacingSpinBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
@@ -634,6 +637,29 @@ MainWindow::MainWindow(QWidget *parent) :
         genLayout->addWidget(mGenLabel);
         mGenButton = new QPushButton("Starta elverk", mGenBox);
         genLayout->addWidget(mGenButton);
+        // Automatisk start när batteriet blir lågt (styrkortets `gen startspanning`)
+        // och stopp när det är fullt. Står den på startar Hondan utan förvarning.
+        // Sommar: hoppa över vinterstartens uppvärmning (syns bara medan den pågår).
+        mGenHoppaButton = new QPushButton("Hoppa över uppvärmningen", mGenBox);
+        mGenHoppaButton->setToolTip("Varmt ute? Börja ladda med full ström direkt.");
+        mGenHoppaButton->setVisible(false);
+        genLayout->addWidget(mGenHoppaButton);
+        connect(mGenHoppaButton, &QPushButton::clicked, this, [this]() { genSkicka(6); });
+        mGenAutoButton = new QPushButton("Auto: AV", mGenBox);
+        mGenAutoButton->setToolTip("Elverket startar självt när batteriet är lågt och stannar när det är fullt.");
+        genLayout->addWidget(mGenAutoButton);
+        connect(mGenAutoButton, &QPushButton::clicked, this, [this]() {
+            if (!mGenAuto) {
+                if (QMessageBox::question(this, "Automatisk start",
+                        "Slå på automatisk start?\n\nHondan kan då starta av sig själv när batteriet "
+                        "blir lågt. Kontrollera bränslet och att ingen står vid elverket.") != QMessageBox::Yes) {
+                    return;
+                }
+                genSkicka(3);
+            } else {
+                genSkicka(4);
+            }
+        });
         connect(mGenButton, &QPushButton::clicked, this, [this]() {
             if (mGenLage == 0 || mGenLage == 6) {
                 if (QMessageBox::question(this, "Starta elverket",
@@ -694,8 +720,8 @@ MainWindow::MainWindow(QWidget *parent) :
     connect(ui->rtcmWidget, SIGNAL(refPosGet()), this, SLOT(rtcmRefPosGet()));
     connect(mPing, SIGNAL(pingRx(int,QString)), this, SLOT(pingRx(int,QString)));
     connect(mPing, SIGNAL(pingError(QString,QString)), this, SLOT(pingError(QString,QString)));
-    connect(mPacketInterface, SIGNAL(enuRefReceived(quint8,double,double,double)),
-            this, SLOT(enuRx(quint8,double,double,double)));
+    // Granskningen 2026-11-24 K2: svaret bär (från 30.33) om kortets nollpunkt är satt.
+    connect(mPacketInterface, &PacketInterface::enuRefStatusReceived, this, &MainWindow::enuStatusRx);
     connect(mNmea, SIGNAL(clientGgaRx(int,NmeaServer::nmea_gga_info_t)),
             this, SLOT(nmeaGgaRx(int,NmeaServer::nmea_gga_info_t)));
     connect(mNmea, &NmeaServer::clientLineRx, this, [this](QByteArray line) {
@@ -2332,7 +2358,9 @@ void MainWindow::onSelectedFarm(const QModelIndex& current, const QModelIndex& p
     // Ett eget gårdsval gäller fram till nästa anslutning: avbryt den automatiska
     // nollpunkten om GPS-positionen inte hunnit komma, och kom ihåg platsen.
     mAutoEnuRefPending = false;
+    mHarNollpunkt = true;
     saveMapPosition(llh[0], llh[1]);
+    QSettings("RControlStation", "karta").setValue("senasteHojd", 0.0);
 
     ui->mapWidgetFields->clearAllFields();
     ui->mapWidgetFields->clearAllPaths();
@@ -2515,6 +2543,27 @@ void MainWindow::addCar(int id, QString name, bool pollData)
     car->setPacketInterface(mPacketInterface);
     car->setPollData(pollData);
     connect(car, SIGNAL(showStatusInfo(QString,bool)), this, SLOT(showStatusInfo(QString,bool)));
+
+    // Inställningsknapparna under Restart Car Client (förut i statusrutan, som inte fick plats).
+    QPushButton *vehicleButton = new QPushButton("Batteri och fordon…", car);
+    vehicleButton->setToolTip("Batterityp, celler, kapacitet och största styrvinkel för maskinen du är ansluten till");
+    connect(vehicleButton, &QPushButton::clicked, this, &MainWindow::openVehicleSettings);
+    car->addExtraButton(vehicleButton);
+    QPushButton *angleButton = new QPushButton("Kalibrera styrvinkel…", car);
+    angleButton->setToolTip("Vinkelgivaren: rakt fram, fullt höger och fullt vänster. Sparas i styrkortet.");
+    connect(angleButton, &QPushButton::clicked, this, &MainWindow::calibrateSteeringAngle);
+    car->addExtraButton(angleButton);
+    QPushButton *mapOffsetButton = new QPushButton("Justera flygfoto…", car);
+    mapOffsetButton->setToolTip("Flytta flygfotot så att det stämmer med RTK-positionen (fotona ligger ofta 1–3 m fel)");
+    connect(mapOffsetButton, &QPushButton::clicked, this, &MainWindow::adjustMapOffset);
+    car->addExtraButton(mapOffsetButton);
+    car->setBatteryPercentFunc([this](double v) {
+        // Samma procent som statusrutan (annars 20 % här och 33 % där under last).
+        if (mVehicle && mVehicle->percent() >= 0.0) {
+            return mVehicle->percent();
+        }
+        return mVehicle ? mVehicle->batteryPercent(v) : utility::map(v, 34.0, 42.0, 0.0, 100.0);
+    });
     
     // Populate motor type combo boxes with data from database
     QList<QPair<int, QString>> motorTypes = getMotorTypesFromDatabase();
@@ -3031,8 +3080,23 @@ bool MainWindow::gamepadAttached()
 #endif
 }
 
+// M8: anslutningen till bilen är tyst (inget statussvar) fast bilen pollas.
+bool MainWindow::bilLankTyst(int ms)
+{
+    bool pollar = false;
+    for (CarInterface *car : mCars) {
+        pollar = pollar || car->pollData();
+    }
+    return pollar && mTcpClientMulti && mTcpClientMulti->maxMsSinceRx() > ms;
+}
+
 void MainWindow::rcResendTick()
 {
+    // Granskningen 2026-11-24 M8: halvdöd TCP (inget från bilen på 3 s fast den pollas):
+    // kasta anslutningen och anslut om, i stället för att fylla bufferten i 15 min.
+    if (bilLankTyst(3000)) {
+        mTcpClientMulti->reconnectStale(3000);
+    }
     // Hydraulik: firmware stoppar armarna efter 2 s utan kommando, så skicka om
     // medan en armknapp hålls. Tappas dosan: stopp.
     if (mArmFrontMove != 0 || mArmRearMove != 0) {
@@ -3104,9 +3168,16 @@ void MainWindow::sendArmHydraulics(bool force)
 
 void MainWindow::sendHeartbeat()
 {
-    for(QList<CarInterface*>::Iterator it_car = mCars.begin();it_car < mCars.end();it_car++)
-        if ((*it_car)->getFirmwareVersion().first >= 20)
+    // Från firmware 30.33 håller bara förarens trafik (CMD_HEARTBEAT och körkommandon)
+    // styrkortets heartbeat vid liv, inte statusfrågor (granskningen 2026-11-24 K4). Skicka
+    // därför även innan bilens firmwareversion är känd (0 = inget statuspaket än), annars
+    // skulle en autopilot som redan kör stängas av direkt efter en återanslutning.
+    for(QList<CarInterface*>::Iterator it_car = mCars.begin();it_car < mCars.end();it_car++) {
+        const int major = (*it_car)->getFirmwareVersion().first;
+        if (major == 0 || major >= 20) {
             mPacketInterface->sendHeartbeat((*it_car)->getId());
+        }
+    }
 }
 
 void MainWindow::showStatusInfo(QString info, bool isGood)
@@ -3168,7 +3239,33 @@ void MainWindow::stateReceived(quint8 id, CAR_STATE state)
         mVehicle->stateReceived(id, state);
     }
 
-    if (!mSupportedFirmwares.contains(qMakePair(static_cast<int>(state.fw_major), static_cast<int>(state.fw_minor)))) {
+    const QPair<int,int> fw = qMakePair(static_cast<int>(state.fw_major), static_cast<int>(state.fw_minor));
+    const QPair<int,int> senasteKanda = mSupportedFirmwares.isEmpty() ? qMakePair(0, 0) : mSupportedFirmwares.last();
+    if (!mSupportedFirmwares.contains(fw) && fw.first == senasteKanda.first && fw.second > senasteKanda.second) {
+        // Granskningen 2026-11-24 H5: en nyare 30.x (t.ex. flashad före RCS-uppdateringen)
+        // kopplades ner, mitt i körningen. Nu en varning en gång per version, utan ruta som
+        // måste klickas bort, och anslutningen ligger kvar.
+        static QSet<QString> varnade;
+        const QString namn = QString("%1.%2").arg(fw.first).arg(fw.second);
+        if (!varnade.contains(namn)) {
+            varnade.insert(namn);
+            qWarning().noquote() << "Bil" << id << "har firmware" << namn << "som är nyare än denna RCS känner till";
+            QMessageBox *m = new QMessageBox(QMessageBox::Warning, "Nyare firmware",
+                                             QString("Bil %1 har firmware %2, nyare än denna RControlStation känner till "
+                                                     "(senast %3.%4). Anslutningen behålls, men uppdatera RControlStation.")
+                                             .arg(id).arg(namn).arg(senasteKanda.first).arg(senasteKanda.second),
+                                             QMessageBox::Ok, this);
+            m->setAttribute(Qt::WA_DeleteOnClose);
+            m->setModal(false);
+            m->show();
+        }
+        for(QList<CarInterface*>::Iterator it_car = mCars.begin();it_car < mCars.end();it_car++) {
+            CarInterface *car = *it_car;
+            if (car->getId() == id || car->getId() == 0) {
+                car->setStateData(state);
+            }
+        }
+    } else if (!mSupportedFirmwares.contains(fw)) {
         on_disconnectButton_clicked();
         QMessageBox::warning(this, "Unsupported Firmware",
                              "This version of RControlStation is not compatible with the "
@@ -3255,6 +3352,48 @@ void MainWindow::enuRx(quint8 id, double lat, double lon, double height)
     ui->mapWidgetAnalysisResult->setEnuRef(lat, lon, height);
 }
 
+// Granskningen 2026-11-24 K2: förut flyttades nollpunkten till där roboten stod vid varje
+// Connect, så banor som redan låg i bilen hamnade fel. Nu:
+//  - kortet har en egen nollpunkt (satt sedan start): kartan tar den (banorna räknas om
+//    och ligger kvar på samma plats på jorden);
+//  - kortet har bara sin inbyggda startpunkt (omstartat): RCS skickar sin fasta nollpunkt;
+//  - ingen av dem har någon: nollpunkten sätts där roboten står, men bara på RTK Fix.
+void MainWindow::enuStatusRx(quint8 id, double lat, double lon, double height, int satt)
+{
+    if (satt < 0) {
+        // Firmware före 30.33 säger inte om nollpunkten är satt: den inbyggda startpunkten
+        // (verkstaden, pos.c init_gps_local) känns igen på värdet.
+        const bool inbyggd = fabs(lat - 60.06314934424684) < 1e-7 && fabs(lon - 18.07893415029704) < 1e-7;
+        satt = inbyggd ? 0 : 1;
+    }
+
+    if (satt == 1) {
+        enuRx(id, lat, lon, height);
+        mHarNollpunkt = true;
+        if (mAutoEnuRefPending) {
+            mAutoEnuRefPending = false;
+            showStatusInfo(QString("Nollpunkt från bil %1: %2, %3").arg(id).arg(lat, 0, 'f', 7).arg(lon, 0, 'f', 7), true);
+        }
+        return;
+    }
+
+    if (mHarNollpunkt) {
+        double llh[3];
+        ui->mapLiveWidget->getEnuRef(llh);
+        qDebug().noquote() << QString("Bil %1 saknar nollpunkt: skickar kartans fasta %2, %3, %4")
+                              .arg(id).arg(llh[0], 0, 'f', 8).arg(llh[1], 0, 'f', 8).arg(llh[2], 0, 'f', 2);
+        mPacketInterface->setEnuRef(id, llh);
+        mAutoEnuRefPending = false;
+        showStatusInfo(QString("Nollpunkt skickad till bil %1: %2, %3").arg(id).arg(llh[0], 0, 'f', 7).arg(llh[1], 0, 'f', 7), true);
+        return;
+    }
+
+    if (!mAutoEnuRefPending) {
+        mAutoEnuRefPending = true;
+        showStatusInfo("Ingen nollpunkt än: sätts där roboten står vid första RTK Fix", false);
+    }
+}
+
 void MainWindow::applyAutoEnuRef(double lat, double lon, double height)
 {
     int car = ui->mapCarBox->value();
@@ -3279,6 +3418,8 @@ void MainWindow::applyAutoEnuRef(double lat, double lon, double height)
     ui->mapLiveWidget->setFollowCar(car);
 
     saveMapPosition(lat, lon);
+    QSettings("RControlStation", "karta").setValue("senasteHojd", height);
+    mHarNollpunkt = true;
 }
 
 // Flygfotot (ESRI) ligger ofta 1–3 m fel mot RTK: på mk1 körde autopiloten exakt
@@ -3347,9 +3488,9 @@ void MainWindow::nmeaGgaRx(int fields, NmeaServer::nmea_gga_info_t gga)
         mGgaAge.restart();
     }
 
-    // Första GPS-positionen efter anslutning (även SPP): nollpunkt där roboten står.
-    if (mAutoEnuRefPending && fields >= 5 &&
-            (gga.fix_type == 1 || gga.fix_type == 2 || gga.fix_type == 4 || gga.fix_type == 5)) {
+    // Varken kortet eller RCS har någon nollpunkt (enuStatusRx): sätt den där roboten står,
+    // men bara på RTK Fix (GGA 4). Förut godtogs även GPS/DGPS (1/2), dvs. meter fel.
+    if (mAutoEnuRefPending && fields >= 5 && gga.fix_type == 4) {
         mAutoEnuRefPending = false;
         applyAutoEnuRef(gga.lat, gga.lon, gga.height);
     }
@@ -3518,6 +3659,12 @@ void MainWindow::infoTraceChanged(int traceNow)
 void MainWindow::controllerAction(int car, int iAction,float value=0)
 {
     if (mJoystickControlEnabled) {
+        // M8: tyst länk (inget svar på 1,5 s): spakkommandon skulle bara samlas i
+        // TCP-bufferten och komma fram i en klump när länken återvänder. Nollor (stopp)
+        // går ändå. Omsändningen (rcResendTick) skickar läget igen när svaren kommer.
+        if (value != 0.0f && bilLankTyst(1500)) {
+            return;
+        }
         // qDebug() << "Sending";
         mPacketInterface->setRcControlAdvanced(car, iAction, value);
     };
@@ -6260,18 +6407,16 @@ void MainWindow::on_tcpConnectButton_clicked()
         mConnectedIp = ipPort.at(0);
     }
 
-    // Nollpunkten sätts där roboten står så fort första GPS-positionen kommer
-    // från rtkrcv (se nmeaGgaRx), vid varje anslutning.
-    mAutoEnuRefPending = !connectIpText.isEmpty();
+    // Granskningen 2026-11-24 K2: nollpunkten flyttas inte längre vid varje anslutning.
+    // Svaret på getEnuRef ovan avgör (enuStatusRx): bilens egen, RCS fasta, eller (om ingen
+    // finns) där roboten står vid första RTK Fix.
+    mAutoEnuRefPending = false;
 
     // En robot per anslutning: fråga kortet vilket ID det har.
     mAutoIdPending = (mCars.size() == 1);
     mAutoIdTries = 0;
     if (mAutoIdPending) {
         mAutoIdTimer->start();
-    }
-    if (mAutoEnuRefPending) {
-        qDebug() << "Väntar på robotens GPS-position för att sätta kartans nollpunkt...";
     }
 }
 
@@ -6410,6 +6555,12 @@ void MainWindow::genVisa(const QByteArray &pkt)
     const double volt = (quint16)i16(8) / 10.0;
     const int forsok = (quint8)pkt[10];
     const bool hors = (quint8)pkt[14] != 0;
+    mGenAuto = (quint8)pkt[11] != 0;
+    if (mGenAutoButton) {
+        mGenAutoButton->setText(mGenAuto ? "Auto: PÅ" : "Auto: AV");
+        mGenAutoButton->setStyleSheet(mGenAuto
+            ? "QPushButton { background-color: #2e7d32; color: white; font-weight: bold; }" : "");
+    }
 
     mGenSenast.start();
     mGenLage = lage;
@@ -6419,12 +6570,26 @@ void MainWindow::genVisa(const QByteArray &pkt)
                                      "Laddar", "Stoppar…", "FEL"};
     static const char *felText[] = {"", "startade inte", "Hondan stannade", "övervarv",
                                     "Maxim+ hörs inte på CAN", "nödstopp", "ingen kontakt med föraren",
-                                    "inget generator-ID", "motorn vrids inte"};
+                                    "inget generator-ID", "motorn vrids inte",
+                                    "ÖVERSPÄNNING (batteriet bortkopplat?)",
+                                    "batterispänning från Maxim+ saknas/orimlig",     // 30.32
+                                    "Hondan stannar inte (stoppkabel/relä?)"};        // 30.32
+    // 30.31: [uppvärmningsfas][sekunder kvar u16] sist (äldre firmware: saknas)
+    const int fas = pkt.size() >= 18 ? (quint8)pkt[15] : 0;
+    const int kvar = pkt.size() >= 18 ? (((quint8)pkt[16] << 8) | (quint8)pkt[17]) : 0;
+    if (mGenHoppaButton) {
+        mGenHoppaButton->setVisible(lage == 4 && fas > 0);
+    }
     QString t = QString("<b>%1</b>").arg(lage <= 6 ? lageText[lage] : "?");
+    if (lage == 4 && fas == 1) {
+        t = QString("<b>Värmer upp</b> (ingen laddning, %1 min kvar)").arg((kvar + 59) / 60);
+    } else if (lage == 4 && fas == 2) {
+        t = QString("<b>Laddar mjukt</b> (%1 min kvar)").arg((kvar + 59) / 60);
+    }
     if (lage == 1 || lage == 2 || lage == 3) {
         t += QString(" (försök %1)").arg(forsok);
     }
-    if (lage == 6 && fel >= 1 && fel <= 8) {
+    if (lage == 6 && fel >= 1 && fel <= 11) {
         t = QString("<b style='color:#c62828'>FEL: %1</b>").arg(felText[fel]);
     }
     if (hors) {
@@ -6482,6 +6647,18 @@ void MainWindow::on_mapUploadRouteButton_clicked()
             return;
         }
 
+        // Granskningen 2026-11-24 H4: styrkortet rymmer högst 1999 punkter (AP_ROUTE_SIZE 2000,
+        // en plats går till föregående punkt). Längre rutter slog förut runt i kortets
+        // ringbuffert och förstördes tyst.
+        const int maxPunkter = 1999;
+        if (len > maxPunkter) {
+            QMessageBox::warning(this, "Ladda upp bana",
+                                 QString("Banan har %1 punkter, styrkortet rymmer högst %2.\n"
+                                         "Dela banan eller gör den glesare (raka rader behöver bara "
+                                         "en punkt i varje ände).").arg(len).arg(maxPunkter));
+            return;
+        }
+
         ui->mapUploadRouteButton->setEnabled(false);
 
         // Stop car
@@ -6527,7 +6704,24 @@ void MainWindow::on_mapUploadRouteButton_clicked()
             QMessageBox::warning(this, "Upload route",
                                  "No response when uploading route.");
         } else {
-            ui->mapUploadRouteProgressBar->setValue(100);
+            // Granskningen 2026-11-24 M7: läs tillbaka antal punkter och sista punkten.
+            // Ett sent kvitto över 4G kunde förut visa OK för en ofullständig rutt.
+            QList<LocPoint> sista;
+            int bilensLangd = -1;
+            bool last = mPacketInterface->getRoutePart(car, len - 1, 1, sista, bilensLangd);
+            if (!last || bilensLangd != len || sista.isEmpty() ||
+                    sista.last().getDistanceTo(route[len - 1]) > 0.01) {
+                QString orsak = !last ? QString("bilen svarade inte på kontrolläsningen")
+                                      : QString("bilen har %1 punkter, banan %2%3").arg(bilensLangd).arg(len)
+                                        .arg((!sista.isEmpty() && bilensLangd == len) ? ", sista punkten skiljer" : "");
+                showStatusInfo("Banan i bilen stämmer INTE: " + orsak, false);
+                QMessageBox::warning(this, "Ladda upp bana",
+                                     "Kontrolläsningen efter uppladdningen stämmer inte (" + orsak +
+                                     ").\nLadda upp banan igen innan autopiloten startas.");
+            } else {
+                ui->mapUploadRouteProgressBar->setValue(100);
+                showStatusInfo(QString("Bilen har samma bana (%1 punkter)").arg(len), true);
+            }
         }
 
         ui->mapUploadRouteButton->setEnabled(true);
@@ -6718,8 +6912,9 @@ void MainWindow::onGeneratePathButtonClicked()
     bool isFieldTrial = ui->randomizedCheckBox->isChecked();
     int iTask = ui->agriculttaskBox->currentIndex();
     bool pieces=ui->piecesCheckBox->isChecked();
-    if (ui->mapLiveWidget->getPathNum()>0)
+    if (ui->mapLiveWidget->getPathNum()>0 && ui->mapLiveWidget->getCurrentPath().size() >= 2)
     {
+        // M9: förut lästes activeRoute[1] även när huvudlinjen hade färre än två punkter.
         MapRoute activeRoute=ui->mapLiveWidget->getCurrentPath();
         LocPoint p1,p2;
         if (ui->switchStartpointCheckBox->isChecked())
@@ -6733,12 +6928,17 @@ void MainWindow::onGeneratePathButtonClicked()
         }
 
         RouteGenerator rg(fieldLength_m,fieldWidth_m,implementLength_m,implementWidth_m,plots_DrivingDirection,plots_NonDrivingDirection,distancebetweenplots_drivingdirection_m,distancebetweenplots_nondrivingdirection_m,p1,p2,speed_m__s,turnDiameterX_m, turnSteps,ui->flipSideCheckBox->isChecked(),isResearchPlots,isFieldTrial,iTask,pieces);
+        // Granskningen 2026-11-24 M10: generatorn skriver output.xml i arbetskatalogen. Skrevs
+        // ingen ny (ogiltiga parametrar) lästes förra genereringens bana in utan varning.
+        QString filePath="output.xml";
+        QFile::remove(filePath);
         rg.generateXmlFile();
 
-        QString filePath="output.xml";
         QFile file(filePath);
         if (!file.exists()) {
             qDebug() << "File does not exist:" << filePath;
+            // RouteGenerator har redan sagt "No valid path".
+            showStatusInfo("Ingen bana genererades: kontrollera måtten", false);
             return;
         }
 
@@ -6755,7 +6955,7 @@ void MainWindow::onGeneratePathButtonClicked()
     } else
     {
         QMessageBox msgBox;
-        msgBox.setText("You need to add a main line");
+        msgBox.setText("You need to add a main line (at least two points)");
         msgBox.exec();
     }
 }
@@ -6795,6 +6995,9 @@ void MainWindow::onPrependButtonClicked()
     int iPrependRouteId=ui->prependRouteSpinBox->value();
     MapRoute prependRoute=ui->mapLiveWidget->getPath(iPrependRouteId);
     MapRoute* currentRoute=ui->mapLiveWidget->mPaths->getCurrentP();
+    if (!currentRoute) {   // M9: ingen bana vald
+        return;
+    }
     int pr_size=prependRoute.size();
     int cr_size=currentRoute->size();
     qDebug() << "pr_size: " << pr_size;
@@ -6816,6 +7019,9 @@ void MainWindow::onAppendButtonClicked()
     int iAppendRouteId=ui->prependRouteSpinBox->value();
     MapRoute appendRoute=ui->mapLiveWidget->getPath(iAppendRouteId);
     MapRoute* currentRoute=ui->mapLiveWidget->mPaths->getCurrentP();
+    if (!currentRoute) {   // M9: ingen bana vald
+        return;
+    }
     int ap_size=appendRoute.size();
     int cr_size=currentRoute->size();
     qDebug() << "ap_size: " << ap_size;
@@ -7247,7 +7453,8 @@ void MainWindow::cutPathByArea()
     double refs[3];
     ui->mapWidgetAnalysis->getEnuRef(refs);
     qDebug() << "DEBUG: Copying ENU reference:" << refs[0] << "," << refs[1] << "," << refs[2];
-    ui->mapWidgetAnalysisResult->setEnuRef(refs[0], refs[1], refs[2]);
+    // Banorna ovan är redan kopierade i analyskartans nollpunkt: räkna inte om dem.
+    ui->mapWidgetAnalysisResult->setEnuRef(refs[0], refs[1], refs[2], false);
 
     // Copy the area border to the result widget for visualization
     if (mAreaBorderIndex >= 0) {
@@ -8323,9 +8530,11 @@ void MainWindow::on_mapSetEnuButton_clicked()
 {
     double llh[3];
     ui->mapLiveWidget->getEnuRef(llh);
-    llh[0]=llh[0]-346;
-    llh[1]=llh[1]-75;
+    // Förut drogs 346/75 grader från lat/lon (kvarglömt prov) så knappen skickade en
+    // ogiltig nollpunkt. Nu skickas kartans nollpunkt som den är (granskningen 2026-11-24).
     mPacketInterface->setEnuRef(ui->mapCarBox->value(), llh);
+    mPacketInterface->getEnuRef(ui->mapCarBox->value());
+    mHarNollpunkt = true;
 }
 
 void MainWindow::on_mapOsmStatsBox_toggled(bool checked)
@@ -8477,7 +8686,18 @@ void MainWindow::on_actionLoadRoutes_triggered()
         int res = utility::loadRoutes(filename, ui->mapLiveWidget);
 
         if (res >= 0) {
-            showStatusInfo("Loaded routes", true);
+            // Granskningen 2026-11-24 K2: säg vilken nollpunkt banan räknas från.
+            switch (ui->mapLiveWidget->senasteLaddNollpunkt()) {
+            case 2:
+                showStatusInfo("Banor laddade: filens nollpunkt skilde sig, banorna omräknade till kartans", true);
+                break;
+            case 1:
+                showStatusInfo("Banor laddade (samma nollpunkt som kartan)", true);
+                break;
+            default:
+                showStatusInfo("Banor laddade: filen saknar nollpunkt (äldre fil), kartans nollpunkt antas", false);
+                break;
+            }
         } else if (res == -1) {
             QMessageBox::critical(this, "Load Routes",
                                   "Could not open\n" + filename + "\nfor reading");
@@ -8800,19 +9020,49 @@ void MainWindow::on_boundsFillPushButton_clicked()
     MapRoute bounds = ui->mapLiveWidget->getField(ui->mapLiveWidget->getFieldNow());
     double spacing = ui->boundsFillSpacingSpinBox->value();
     if (spacing < 0.5) return;
+    // M9: utan gräns (eller med färre än 3 hörn) slog en assert i RouteMagic till.
+    if (bounds.size() < 3) {
+        QMessageBox::warning(this, "ZigZag", "Välj ett fält (en gräns med minst tre hörn) först.");
+        return;
+    }
+
+    // Granskningen 2026-11-24 H8: vändningen mellan två körningar är en halvcirkel med
+    // radien (Visit Every · arbetsbredd) / 2, alltså 1,2 m med 2,4 m arbetsbredd. MacBot klarar
+    // inte under 3,3 m och RobAnt inte under ca 2,6 m. Visit Every höjs därför automatiskt
+    // (jämnt tal, som RouteMagic kräver) tills radien räcker.
+    int visitEvery = ui->visitEverySpinBox->value();
+    if (visitEvery % 2 != 0) {
+        visitEvery++;   // M9: udda värde gav assert i RouteMagic
+    }
+    const double minRadie = ui->minTurnRadiusSpinBox->value();
+    if (minRadie > 0.0 && spacing > 0.0) {
+        auto radie = [spacing](int v) { return (v > 0 ? v : 1) * spacing / 2.0; };
+        int behov = visitEvery;
+        while (radie(behov) < minRadie - 1e-6 && behov < 100) {
+            behov = (behov < 2) ? 2 : behov + 2;
+        }
+        if (behov != visitEvery) {
+            showStatusInfo(QString("Visit Every %1 -> %2: vändradien %3 m var under maskinens minsta %4 m")
+                           .arg(visitEvery).arg(behov).arg(radie(visitEvery), 0, 'f', 2).arg(minRadie, 0, 'f', 1), false);
+            visitEvery = behov;
+        }
+    }
+    if (visitEvery != ui->visitEverySpinBox->value()) {
+        ui->visitEverySpinBox->setValue(visitEvery);
+    }
 
     QList<LocPoint> routeLP;
     if (ui->generateFrameCheckBox->isChecked())
     {
         routeLP = RouteMagic::fillConvexPolygonWithFramedZigZag(bounds.mRoute, spacing, ui->boundsFillKeepTurnsInBoundsCheckBox->isChecked(), ui->boundsFillSpeedSpinBox->value()/3.6,
-                                                                ui->boundsFillSpeedInTurnsSpinBox->value()/3.6, ui->stepsForTurningSpinBox->value(), ui->visitEverySpinBox->value(),
+                                                                ui->boundsFillSpeedInTurnsSpinBox->value()/3.6, ui->stepsForTurningSpinBox->value(), visitEvery,
                                                                 ui->lowerToolsCheckBox->isChecked() ? ATTR_HYDRAULIC_FRONT_DOWN : 0, ui->raiseToolsCheckBox->isChecked() ? ATTR_HYDRAULIC_FRONT_UP : 0,
                                                                 ui->lowerToolsDistanceSpinBox->value()*2, ui->raiseToolsDistanceSpinBox->value()*2);
         // attribute changes at half distance
     } else
     {
         routeLP = RouteMagic::fillConvexPolygonWithZigZag(bounds.mRoute, spacing, ui->boundsFillKeepTurnsInBoundsCheckBox->isChecked(), ui->boundsFillSpeedSpinBox->value()/3.6,
-                                                          ui->boundsFillSpeedInTurnsSpinBox->value()/3.6, ui->stepsForTurningSpinBox->value(), ui->visitEverySpinBox->value(),
+                                                          ui->boundsFillSpeedInTurnsSpinBox->value()/3.6, ui->stepsForTurningSpinBox->value(), visitEvery,
                                                           ui->lowerToolsCheckBox->isChecked() ? ATTR_HYDRAULIC_FRONT_DOWN : 0, ui->raiseToolsCheckBox->isChecked() ? ATTR_HYDRAULIC_FRONT_UP : 0,
                                                           ui->lowerToolsDistanceSpinBox->value()*2, ui->raiseToolsDistanceSpinBox->value()*2);
     };
@@ -8838,14 +9088,24 @@ void MainWindow::on_raiseToolsCheckBox_stateChanged(int arg1)
     ui->raiseToolsDistanceSpinBox->setEnabled(arg1 != 0);
 }
 
+// Bilen som är vald i kartans bilruta. Förut togs fliken med samma nummer som bilens ID,
+// vilket gav fel bil (eller en krasch, null) när ID och fliknummer skilde sig.
+CarInterface *MainWindow::carForMapBox()
+{
+    for (CarInterface *car : mCars) {
+        if (car->getId() == ui->mapCarBox->value()) {
+            return car;
+        }
+    }
+    return nullptr;
+}
+
 void MainWindow::on_AutopilotConfigurePushButton_clicked()
 {
     ui->mainTabWidget->setCurrentIndex(ui->mainTabWidget->indexOf(ui->tab));
-    ui->carsWidget->setCurrentIndex(ui->mapCarBox->value());
-
-    QWidget *tmp = ui->carsWidget->widget(ui->mapCarBox->value());
-    if (tmp) {
-        CarInterface *car = dynamic_cast<CarInterface*>(tmp);
+    CarInterface *car = carForMapBox();
+    if (car) {
+        ui->carsWidget->setCurrentWidget(car);
         car->showAutoPilotConfiguration();
     }
 }
@@ -8853,9 +9113,8 @@ void MainWindow::on_AutopilotConfigurePushButton_clicked()
 void MainWindow::on_AutopilotStartPushButton_clicked()
 {
     ui->throttleOffButton->setChecked(true);
-    QWidget *tmp = ui->carsWidget->widget(ui->mapCarBox->value());
-    if (tmp) {
-        CarInterface *car = dynamic_cast<CarInterface*>(tmp);
+    CarInterface *car = carForMapBox();
+    if (car) {
         if (ui->radioButton_followRoute->isChecked())
             car->setApMode(AP_MODE_FOLLOW_ROUTE);
 
@@ -8868,9 +9127,8 @@ void MainWindow::on_AutopilotStartPushButton_clicked()
 
 void MainWindow::on_AutopilotStopPushButton_clicked()
 {
-    QWidget *tmp = ui->carsWidget->widget(ui->mapCarBox->value());
-    if (tmp) {
-        CarInterface *car = dynamic_cast<CarInterface*>(tmp);
+    CarInterface *car = carForMapBox();
+    if (car) {
         car->setAp(false, true);
     }
 }
@@ -8878,9 +9136,8 @@ void MainWindow::on_AutopilotStopPushButton_clicked()
 void MainWindow::on_AutopilotRestartPushButton_clicked()
 {
     ui->throttleOffButton->setChecked(true);
-    QWidget *tmp = ui->carsWidget->widget(ui->mapCarBox->value());
-    if (tmp) {
-        CarInterface *car = dynamic_cast<CarInterface*>(tmp);
+    CarInterface *car = carForMapBox();
+    if (car) {
         if (ui->radioButton_followRoute->isChecked())
             car->setApMode(AP_MODE_FOLLOW_ROUTE);
 
@@ -8893,9 +9150,8 @@ void MainWindow::on_AutopilotRestartPushButton_clicked()
 
 void MainWindow::on_AutopilotPausePushButton_clicked()
 {
-    QWidget *tmp = ui->carsWidget->widget(ui->mapCarBox->value());
-    if (tmp) {
-        CarInterface *car = dynamic_cast<CarInterface*>(tmp);
+    CarInterface *car = carForMapBox();
+    if (car) {
         car->setAp(false, false);
     }
 }

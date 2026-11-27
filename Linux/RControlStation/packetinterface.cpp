@@ -219,6 +219,10 @@ void PacketInterface::processPacket(const unsigned char *data, int len)
         lat = utility::buffer_get_double64(data, 1e16, &ind);
         lon = utility::buffer_get_double64(data, 1e16, &ind);
         height = utility::buffer_get_double32(data, 1e3, &ind);
+        // Firmware 30.33: en byte till, 1 = kortets nollpunkt är satt sedan start (av RCS eller
+        // RTCM-basen), 0 = bara den inbyggda startpunkten. Saknas byten (äldre firmware): okänt (-1).
+        const int satt = (ind < len) ? (data[ind] ? 1 : 0) : -1;
+        emit enuRefStatusReceived(id, lat, lon, height, satt);
         emit enuRefReceived(id, lat, lon, height);
     } break;
 
@@ -656,12 +660,29 @@ bool PacketInterface::sendPacketAck(const unsigned char *data, unsigned int len_
     bool ok = false;
     memcpy(buffer, data, len_packet);
 
+    // Granskningen 2026-11-24 M7: bara ett kvitto på just det här kommandot (och från
+    // rätt bil) räknas. Förut godtogs vilket kvitto som helst, så ett sent kvitto på
+    // ett annat kommando kunde kvittera fel paket.
+    const quint8 vantatId = len_packet >= 1 ? data[0] : 0;
+    const int vantatCmd = len_packet >= 2 ? data[1] : -1;
+
     for (int i = 0;i < retries;i++) {
         QEventLoop loop;
         QTimer timeoutTimer;
         timeoutTimer.setSingleShot(true);
         timeoutTimer.start(timeoutMs);
-        connect(this, SIGNAL(ackReceived(quint8, CMD_PACKET, QString)), &loop, SLOT(quit()));
+        bool kvitterat = false;
+        auto conn = connect(this, &PacketInterface::ackReceived, &loop,
+                            [&loop, &kvitterat, vantatId, vantatCmd](quint8 id, CMD_PACKET cmd, QString) {
+            if ((int)cmd != vantatCmd) {
+                return;
+            }
+            if (vantatId != ID_ALL && vantatId != 0 && id != vantatId) {
+                return;
+            }
+            kvitterat = true;
+            loop.quit();
+        });
         connect(&timeoutTimer, SIGNAL(timeout()), &loop, SLOT(quit()));
 
         QTimer::singleShot(0, [this, buffer, len_packet]() {
@@ -669,8 +690,9 @@ bool PacketInterface::sendPacketAck(const unsigned char *data, unsigned int len_
         });
 
         loop.exec();
+        disconnect(conn);
 
-        if (timeoutTimer.isActive()) {
+        if (kvitterat) {
             ok = true;
             break;
         }
@@ -1044,7 +1066,7 @@ bool PacketInterface::getRoutePart(quint8 id,
             sendPacket(buffer, send_index);
         });
 
-        res = waitSignal(this, SIGNAL(routePartReceived(quint8,int,QList<LocPoint>)), 200);
+        res = waitSignal(this, SIGNAL(routePartReceived(quint8,int,QList<LocPoint>)), 1000); // 4G (M7)
 
         if (res && appendDone) {
             break;

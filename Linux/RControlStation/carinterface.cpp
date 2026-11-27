@@ -32,16 +32,9 @@
 namespace {
 void faultToStr(mc_fault_code fault, QString &str, bool &isOk)
 {
-    switch (fault) {
-    case FAULT_CODE_NONE: str = "FAULT_CODE_NONE"; isOk = true; break;
-    case FAULT_CODE_OVER_VOLTAGE: str = "FAULT_CODE_OVER_VOLTAGE"; isOk = false; break;
-    case FAULT_CODE_UNDER_VOLTAGE: str = "FAULT_CODE_UNDER_VOLTAGE"; isOk = false; break;
-    case FAULT_CODE_DRV8302: str = "FAULT_CODE_DRV8302"; isOk = false; break;
-    case FAULT_CODE_ABS_OVER_CURRENT: str = "FAULT_CODE_ABS_OVER_CURRENT"; isOk = false; break;
-    case FAULT_CODE_OVER_TEMP_FET: str = "FAULT_CODE_OVER_TEMP_FET"; isOk = false; break;
-    case FAULT_CODE_OVER_TEMP_MOTOR: str = "FAULT_CODE_OVER_TEMP_MOTOR"; isOk = false; break;
-    default: str = "Unknown fault"; isOk = false; break;
-    }
+    // Klartext på svenska (samma som statusrutan, VehicleData::faultText).
+    isOk = (fault == FAULT_CODE_NONE);
+    str = isOk ? QString("Inga felkoder") : VehicleData::faultText((int)fault);
 }
 }
 
@@ -158,6 +151,20 @@ void CarInterface::setStateData(CAR_STATE data)
     ui->fwLabel->setText(fwStr);
     setFirmwareVersion(qMakePair(data.fw_major, data.fw_minor));
 
+    // Granskningen 2026-11-24 H7: AP-rutan speglar bilens läge (autopilotens radie är -1 när
+    // den är av, > 0 när den kör). Förut låg rutan kvar ikryssad efter uppladdning, ruttslut
+    // eller heartbeat-stopp, och då skickade AP-knappen ingenting. De första 2 s efter en
+    // ändring härifrån räknas inte (bilen har inte hunnit svara).
+    if (ui->autopilotBox->isEnabled() &&
+            (!mApAndradAvForaren.isValid() || mApAndradAvForaren.elapsed() > 2000)) {
+        const bool kor = data.ap_rad > 0.0;
+        if (ui->autopilotBox->isChecked() != kor) {
+            ui->autopilotBox->blockSignals(true);
+            ui->autopilotBox->setChecked(kor);
+            ui->autopilotBox->blockSignals(false);
+        }
+    }
+
     QString fwStr2;
 #if (QT_VERSION >= QT_VERSION_CHECK(6, 0, 0))
     fwStr2 = QString("FW %1.%2").arg(QString::number(data.fw_major)).arg(QString::number(data.fw_minor));
@@ -186,10 +193,24 @@ void CarInterface::setStateData(CAR_STATE data)
     ui->speedBar->setFormat(speedTxt);
 
     // Temp FET bar
+    // Drivningens VESC: temperaturen på transistorerna (MOSFET) som driver motorn. VESC:en
+    // börjar strypa strömmen runt 85 °C. Färger som statusrutan: grön, orange över 65, röd över 80.
     ui->tempFetBar->setValue(data.temp_fet);
+    ui->tempFetBar->setFormat(QString("VESC-temp: %1 °C").arg(data.temp_fet, 0, 'f', 0));
+    ui->tempFetBar->setToolTip("Temperaturen på transistorerna i drivningens motorstyrning (VESC). "
+                               "Över ca 85 °C stryper VESC:en strömmen för att skydda sig.");
+    const char *tfarg = data.temp_fet > 80.0 ? "#d9534f" : (data.temp_fet > 65.0 ? "#f0ad4e" : "#5cb85c");
+    if (mTempFarg != tfarg) {
+        mTempFarg = tfarg;
+        ui->tempFetBar->setAlignment(Qt::AlignCenter);
+        ui->tempFetBar->setStyleSheet(QString("QProgressBar { border: 1px solid #999; border-radius: 3px; "
+                                              "background: #eee; color: black; text-align: center; }"
+                                              "QProgressBar::chunk { background-color: %1; }").arg(tfarg));
+    }
 
     // Battery bar
-    double battp = utility::map(data.vin, 34.0, 42.0, 0.0, 100.0);
+    // Förut alltid 34-42 V (10 celler Li-jon), visade 213 % på 16 celler LiFePO4.
+    double battp = mBattProcent ? mBattProcent(data.vin) : utility::map(data.vin, 34.0, 42.0, 0.0, 100.0);
     if (battp < 0.0) {
         battp = 0.0;
     }
@@ -198,17 +219,27 @@ void CarInterface::setStateData(CAR_STATE data)
 
 //    battTxt.sprintf("Battery: %.1f %% (%.2f V), Sensor value: %u, Angle: %.1f, Servo output: %.1f, Debug: %.1f", battp, data.sensor_value, data.vin,data.angle,data.servo_output,data.debugvalue);
 //    battTxt.sprintf("Location: %.2f, %.2f , Gps location: %.2f, %.2f", data.px, data.py,data.px_gps, data.py_gps);
-#if (QT_VERSION >= QT_VERSION_CHECK(6, 0, 0))
-    battTxt = QString("Battery: %1 %% (%2 V), Sensor value: %3, Angle: %4, Servo output: %5, Debug: %6").arg(battp, 0, 'f', 1).arg(QString::number(data.vin, 'f', 2)).arg(QString::number(data.sensor_value, 'f', 2)).arg(QString::number(data.angle, 'f', 1)).arg(QString::number(data.servo_output, 'f', 1)).arg(QString::number(data.debugvalue, 'f', 1));
-#else
-    battTxt.sprintf("Battery: %.1f %% (%.2f V), Sensor value: %u, Angle: %.1f, Servo output: %.1f, Debug: %.1f", battp, data.vin, data.sensor_value,data.angle,data.servo_output,data.debugvalue);
-#endif
+    // Bara batteriet i stapeln (resten fick inte plats); felsökningsvärdena i verktygstipset.
+    battTxt = QString("Batteri: %1 % (%2 V)").arg(battp, 0, 'f', 0).arg(data.vin, 0, 'f', 1);
+    ui->batteryBar->setToolTip(QString("Sensor value: %1, Angle: %2, Servo output: %3, Debug: %4")
+                               .arg(data.sensor_value).arg(data.angle, 0, 'f', 1)
+                               .arg(data.servo_output, 0, 'f', 1).arg(data.debugvalue, 0, 'f', 1));
 
     if (battp > 100.0) {
         battp = 100.0;
     }
     ui->batteryBar->setValue((int)battp);
     ui->batteryBar->setFormat(battTxt);
+    // Stapeln är batterimätaren: fylld lika långt som procenten, grön/orange/röd som
+    // statusrutan, texten mitt i.
+    const char *farg = battp < 20.0 ? "#d9534f" : (battp < 40.0 ? "#f0ad4e" : "#5cb85c");
+    if (mBattFarg != farg) {
+        mBattFarg = farg;
+        ui->batteryBar->setAlignment(Qt::AlignCenter);
+        ui->batteryBar->setStyleSheet(QString("QProgressBar { border: 1px solid #999; border-radius: 3px; "
+                                              "background: #eee; color: black; text-align: center; }"
+                                              "QProgressBar::chunk { background-color: %1; }").arg(farg));
+    }
 
 
     ui->label00->setText("Debug 2:");
@@ -391,7 +422,16 @@ void CarInterface::emergencyStop()
 void CarInterface::setCtrlAp()
 {
     ui->keyboardControlBox->setChecked(false);
-    ui->autopilotBox->setChecked(true);
+    if (ui->autopilotBox->isChecked()) {
+        // H7: rutan stod redan i (t.ex. efter heartbeat-stopp): setChecked skickar då
+        // ingenting, så starta autopiloten uttryckligen.
+        mApAndradAvForaren.restart();
+        if (mPacketInterface) {
+            mPacketInterface->setApActive(mId, true);
+        }
+    } else {
+        ui->autopilotBox->setChecked(true);
+    }
     if (mPacketInterface) {
         mPacketInterface->setKbActive(mId, false);
     }
@@ -424,6 +464,7 @@ bool CarInterface::setAp(bool on, bool resetState)
     bool ok = false;
 
     if (mPacketInterface) {
+        mApAndradAvForaren.restart();
         ok = mPacketInterface->setApActive(mId, on, resetState);
 
         if (ok) {
@@ -688,6 +729,7 @@ void CarInterface::on_autopilotBox_toggled(bool checked)
     }
 
     if (mPacketInterface) {
+        mApAndradAvForaren.restart();
         ui->autopilotBox->setEnabled(false);
         bool ok = mPacketInterface->setApActive(mId, checked);
 
@@ -979,4 +1021,12 @@ void CarInterface::onRestartServiceButtonClicked() {
     }
 
     QMessageBox::information(this, "Success", "Service restarted successfully!");
+}
+
+// Knappar från MainWindow (Batteri och fordon, Kalibrera styrvinkel, Justera flygfoto) läggs
+// under Restart Car Client, ovanför fjädern, så att statusrutan i sidopanelen får plats.
+void CarInterface::addExtraButton(QWidget *w)
+{
+    int idx = ui->verticalLayout_2->indexOf(ui->verticalSpacer);
+    ui->verticalLayout_2->insertWidget(idx < 0 ? ui->verticalLayout_2->count() : idx, w);
 }

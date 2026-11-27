@@ -159,6 +159,9 @@ void comm_can_init(void) {
 	for (int i = 0;i < CAN_STATUS_MSGS_TO_STORE;i++) {
 		stat_msgs[i].id = -1; // Mark as unused
 		stat_msgs[i].v_in = 0.0f;
+		stat_msgs[i].current_in = 0.0f;
+		stat_msgs[i].rx_time_4 = 0;
+		stat_msgs[i].rx_time_5 = 0;
 	}
 
 	// Initialize circular buffer indices
@@ -399,6 +402,20 @@ static THD_FUNCTION(cancom_process_thread, arg) {
 						if (stat_tmp->id == id && rxmsg.DLC >= 6) {
 							ind = 4;
 							stat_tmp->v_in = (float)buffer_get_int16(rxmsg.data8, &ind) / 10.0f;
+							stat_tmp->rx_time_5 = chVTGetSystemTime();	// 30.32: elverkets spänningsvakt
+							break;
+						}
+					}
+					break;
+
+				case CAN_PACKET_STATUS_4:
+					// Bara batteriströmmen (elverket), och bara för en VESC vars STATUS redan hörts.
+					for (int i = 0;i < CAN_STATUS_MSGS_TO_STORE;i++) {
+						stat_tmp = &stat_msgs[i];
+						if (stat_tmp->id == id && rxmsg.DLC >= 6) {
+							ind = 4;
+							stat_tmp->current_in = (float)buffer_get_int16(rxmsg.data8, &ind) / 10.0f;
+							stat_tmp->rx_time_4 = chVTGetSystemTime();
 							break;
 						}
 					}

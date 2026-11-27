@@ -398,7 +398,7 @@ QString VehicleData::html() const
     if (mPercent < 15.0) {
         out += "<br><span style='color:#c00'><b>⚠ Lågt batteri – kör hem och ladda</b></span>";
     }
-    out += QString("<br><small style='color:#777'>%1</small>").arg(mCfg.describe().toHtmlEscaped());
+    // Batterityp och kapacitet visas inte här (tog en rad); de står i Batteri och fordon….
 
     // Räckvidd
     if (mRangeKm >= 0.0) {

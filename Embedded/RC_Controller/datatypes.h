@@ -171,6 +171,9 @@ typedef enum {
 	CAN_PACKET_PROCESS_RX_BUFFER,
 	CAN_PACKET_PROCESS_SHORT_BUFFER,
 	CAN_PACKET_STATUS,
+	// [temp_fet °C*10 i16][temp_motor °C*10 i16][current_in A*10 i16][pid_pos i16]
+	// (elverkets batteriström, firmware 30.31)
+	CAN_PACKET_STATUS_4 = 16,
 	// Samma nummer som i VESC-firmware: PING till ett ID ger PONG tillbaka.
 	CAN_PACKET_PING = 17,
 	CAN_PACKET_PONG = 18,
@@ -258,7 +261,7 @@ typedef enum {
     // 147 är UPPTAGET: gräsläget, [id][147][1] från RControlStation varje sekund, tas
     // emot av Car_Client (skrivs till /tmp/lidar_gras_rcs för lidarenheten), når inte kortet.
     CMD_GET_VINKEL = 150,       // 30.12: vinkelgivaren (mV, grader, status) utan att nollställa säkerhetstiden
-    CMD_GENERATOR = 152,        // 30.27: elverket [op u8: 0 status, 1 start, 2 stopp, 3 auto på, 4 auto av, 5 nödstopp] -> status (generator.h)
+    CMD_GENERATOR = 152,        // 30.27: elverket [op u8: 0 status, 1 start, 2 stopp, 3 auto på, 4 auto av, 5 nödstopp, 6 hoppa över uppvärmningen (30.31)] -> status (generator.h)
     CMD_SET_AUTOCENTRERING = 151, // 30.18: [på u8] autocentrering på/av, sparas i styrkortet
 
 	// Mote commands
@@ -1147,6 +1150,9 @@ typedef struct {
 	float current;
 	float duty;
 	float v_in;		// från CAN_PACKET_STATUS_5 (0 om VESC:en inte skickar den)
+	float current_in;	// batteriström från CAN_PACKET_STATUS_4 (negativ = laddar batteriet)
+	uint32_t rx_time_4;	// när STATUS_4 senast hördes (0 = aldrig)
+	uint32_t rx_time_5;	// när STATUS_5 (v_in) senast hördes (0 = aldrig), 30.32
 } can_status_msg;
 
 

@@ -149,7 +149,13 @@ public:
     void setCarRefAtFront(int car, bool front);
     double getOsmOffsetEast() const { return mOsmOffsetE; }
     double getOsmOffsetNorth() const { return mOsmOffsetN; }
-    void setEnuRef(double lat, double lon, double height);
+    // flyttaBanor: räkna om banorna (fält och körbanor) till den nya nollpunkten så att de
+    // ligger kvar på samma plats på jorden (granskningen 2026-11-24 K2). false bara när
+    // banorna redan är uttryckta i den nya nollpunkten.
+    void setEnuRef(double lat, double lon, double height, bool flyttaBanor = true);
+    // Senaste loadXMLRoute: 0 = filen saknade nollpunkt, 1 = samma som kartans, 2 = omräknad
+    int senasteLaddNollpunkt() const { return mSenasteLaddNollpunkt; }
+    void writeXMLEnuRef(QXmlStreamWriter* stream);
     void getEnuRef(double *llh);
     double getOsmRes() const;
     void setOsmRes(double osmRes);
@@ -309,6 +315,8 @@ private:
     LocPoint mClosestInfo;
     bool mDrawGrid;
     int mRoutePointSelected;
+    int mSenasteLaddNollpunkt = 0;
+    bool mDragPunkt = false;   // H6: en banpunkt är gripen med Shift + vänsterklick
     int mAnchorSelected;
     int mInfoTraceNow;
     QList<int> mSelectedControlPoints; // Points selected by control search

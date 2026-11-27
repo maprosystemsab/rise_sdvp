@@ -29,6 +29,23 @@ bool ShapeFile::load(QString fileName,double illh[3],MapWidget* mapWidget)
         return false;
     }
 
+    // Granskningen 2026-11-24 M11: förut antogs alla shapefiler vara WGS84 (lat/lon), så
+    // Jordbruksverkets block i SWEREF 99 TM (meter) hamnade helt fel. Nu räknas koordinaterna
+    // om från filens projektion (.prj) till WGS84 med GDAL/OGR. Saknas .prj antas WGS84 som förut.
+    mTransform = nullptr;
+    OGRSpatialReference wgs84;
+    wgs84.SetWellKnownGeogCS("WGS84");
+    wgs84.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);   // x = lon, y = lat
+    const OGRSpatialReference *kalla = poLayer->GetSpatialRef();
+    if (kalla && !kalla->IsSame(&wgs84)) {
+        OGRSpatialReference kallaKopia(*kalla);
+        kallaKopia.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+        mTransform = OGRCreateCoordinateTransformation(&kallaKopia, &wgs84);
+        const char *namn = kalla->GetName();
+        qDebug() << "Shapefil i" << (namn ? namn : "okänd projektion") << ": räknas om till WGS84"
+                 << (mTransform ? "" : "(MISSLYCKADES, läses som WGS84)");
+    }
+
     // 4️⃣ Loop through features
     OGRFeature* poFeature;
     poLayer->ResetReading();
@@ -55,6 +72,11 @@ bool ShapeFile::load(QString fileName,double illh[3],MapWidget* mapWidget)
         OGRFeature::DestroyFeature(poFeature);
     }
 
+    if (mTransform) {
+        OCTDestroyCoordinateTransformation(mTransform);
+        mTransform = nullptr;
+    }
+
     // 5️⃣ Close dataset
     GDALClose(poDS);
     return true;
@@ -68,8 +90,14 @@ void ShapeFile::extractPolygonPoints(OGRPolygon* poly, MapWidget* mapWidget, dou
         for (int j = 0; j < nPoints; j++) {
             double llh[3];
             double xyh[3];
-            llh[0] = outer->getY(j);
-            llh[1] = outer->getX(j);
+            double x = outer->getX(j);
+            double y = outer->getY(j);
+            if (mTransform && !mTransform->Transform(1, &x, &y)) {
+                std::cerr << "Shapefil: punkten gick inte att räkna om till WGS84" << std::endl;
+                continue;
+            }
+            llh[0] = y;
+            llh[1] = x;
             llh[2] = 0;
             utility::llhToEnu(illh, llh, xyh);
             LocPoint lp(xyh[0], xyh[1]);

@@ -18,6 +18,7 @@
 #include "tcpserversimple.h"
 #include <QDebug>
 #include <QLocalSocket>
+#include <QElapsedTimer>
 
 #ifdef Q_OS_LINUX
 #include <sys/socket.h>
@@ -42,6 +43,12 @@ TcpServerSimple::TcpServerSimple(QObject *parent) : QObject(parent)
     // Initialize state
     mTcpSocket = 0;
     mUsePacket = false;
+
+    // ROS 2-utgången (granskningen 2026-11-24, H-C5): bara med CARCLIENT_ROS2=1, som
+    // ROS 2-ingången i carclient.cpp. Förut försökte varje paket till RCS ansluta med
+    // waitForConnected(3000), vilket kunde frysa huvudtråden (även nödstoppet) i 3 s per paket.
+    mRos2Pa = qEnvironmentVariableIntValue("CARCLIENT_ROS2") == 1;
+    mRos2Socket = nullptr;
 
     // Connect signals
     connect(mTcpServer, SIGNAL(newConnection()), this, SLOT(newTcpConnection()));
@@ -114,17 +121,31 @@ bool TcpServerSimple::sendData(const QByteArray &data)
 
 void TcpServerSimple::sendMessageToRos2(const QByteArray& data)
 {
-    QLocalSocket socket;
-    socket.connectToServer("carclient_ros2_channel");
-
-    if (!socket.waitForConnected(3000)) {
-//        qDebug() << "Failed to connect to ROS2 channel";
+    if (!mRos2Pa) {
         return;
     }
-    qDebug() << "in TcpServerSimple::sendMessageToRos2: " << data;
-    socket.write(data);
-    socket.flush();
-    socket.disconnectFromServer();
+    // En bestående anslutning som byggs upp utan att vänta. Saknas lyssnaren försöker vi
+    // igen högst varannan sekund; paket som kommer under tiden slängs (inget köas).
+    static QElapsedTimer senastForsok;
+    if (!mRos2Socket) {
+        mRos2Socket = new QLocalSocket(this);
+    }
+    if (mRos2Socket->state() == QLocalSocket::UnconnectedState) {
+        if (!senastForsok.isValid() || senastForsok.elapsed() > 2000) {
+            senastForsok.start();
+            mRos2Socket->connectToServer("carclient_ros2_channel");
+        }
+        return;
+    }
+    if (mRos2Socket->state() != QLocalSocket::ConnectedState) {
+        return;
+    }
+    // Lyssnaren läser inte: släpp hellre data än att låta bufferten växa.
+    if (mRos2Socket->bytesToWrite() > 65536) {
+        mRos2Socket->abort();
+        return;
+    }
+    mRos2Socket->write(data);
 }
 
 QString TcpServerSimple::errorString()
@@ -176,8 +197,9 @@ void TcpServerSimple::newTcpConnection()
     connect(mTcpSocket, SIGNAL(readyRead()), this, SLOT(tcpInputDataAvailable()));
     connect(mTcpSocket, SIGNAL(disconnected()),
             this, SLOT(tcpInputDisconnected()));
-    connect(mTcpSocket, SIGNAL(error(QAbstractSocket::SocketError)),
-            this, SLOT(tcpInputError(QAbstractSocket::SocketError)));
+    // Qt 6 har ingen signal error(...) (granskningen L-C2): förut kördes tcpInputError aldrig.
+    connect(mTcpSocket, &QAbstractSocket::errorOccurred,
+            this, &TcpServerSimple::tcpInputError);
     emit connectionChanged(true, mTcpSocket->peerAddress().toString());
 }
 
@@ -225,6 +247,12 @@ void TcpServerSimple::enableKeepalive(QTcpSocket *socket)
         setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
         setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof(intvl));
         setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt));
+        // Keepalive verkar bara när ingen data väntar på kvittens. Car_Client skickar hela
+        // tiden (nödstoppsstatus, tillstånd), och då gäller omsändningstiden tcp_retries2,
+        // ca 15 min (granskningen 2026-11-24, H-C1). TCP_USER_TIMEOUT: osänd/okvitterad
+        // data i 5 s -> anslutningen dör. Länkvakten i carclient.cpp stoppar redan efter 2 s.
+        unsigned int userTimeout = 5000;
+        setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &userTimeout, sizeof(userTimeout));
     }
 #endif
 }
@@ -251,6 +279,17 @@ void TcpServerSimple::tcpInputError(QAbstractSocket::SocketError socketError)
         socket = mTcpSocket;
     }
     dropSocket(socket);
+}
+
+bool TcpServerSimple::isClientConnected() const
+{
+    return mTcpSocket != 0;
+}
+
+// Länkvakten (carclient.cpp): släpp en tyst anslutning så att RCS kan ansluta på nytt.
+void TcpServerSimple::dropClient()
+{
+    dropSocket(mTcpSocket);
 }
 
 void TcpServerSimple::dataToSend(QByteArray &data)

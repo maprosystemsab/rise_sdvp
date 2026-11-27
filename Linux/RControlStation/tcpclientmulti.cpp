@@ -68,3 +68,23 @@ void TcpClientMulti::sendAll(QByteArray data)
         c->sendData(data);
     }
 }
+
+int TcpClientMulti::reconnectStale(int ms)
+{
+    int n = 0;
+    for (auto c: mTcpConns) {
+        if (c->reconnectIfStale(ms)) {
+            n++;
+        }
+    }
+    return n;
+}
+
+qint64 TcpClientMulti::maxMsSinceRx()
+{
+    qint64 maxMs = -1;
+    for (auto c: mTcpConns) {
+        maxMs = qMax(maxMs, c->msSinceRx());
+    }
+    return maxMs;
+}

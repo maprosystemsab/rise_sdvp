@@ -34,6 +34,13 @@ QList<MapRoute>& MapRouteCollection::getRoutes()
 
 void MapRouteCollection::setRoute(const MapRoute &route)
 {
+    // Granskningen 2026-11-24 M9: tom lista (eller ogiltigt nummer) kraschade.
+    if (mRouteNow < 0) {
+        mRouteNow = 0;
+    }
+    while (mCollection.size() <= mRouteNow) {
+        mCollection.append(MapRoute());
+    }
     mCollection[mRouteNow] = route;
 }
 
@@ -55,7 +62,9 @@ int MapRouteCollection::getRouteNum()
 
 void MapRouteCollection::clearRoute()
 {
-    mCollection[mRouteNow].clear();
+    if (mRouteNow >= 0 && mRouteNow < mCollection.size()) {   // M9: tom lista kraschade
+        mCollection[mRouteNow].clear();
+    }
 }
 
 void MapRouteCollection::clearAllRoutes()
@@ -109,11 +118,18 @@ int MapRouteCollection::size()
 MapRoute& MapRouteCollection::getCurrent()
 {
     qDebug() << "Route No: " << mRouteNow;
-    return mCollection[mRouteNow];
+    // M9: tom lista eller ogiltigt nummer gav krasch. Ogiltigt nummer: sista banan.
+    if (!mCollection.isEmpty() && (mRouteNow < 0 || mRouteNow >= mCollection.size())) {
+        mRouteNow = mCollection.size() - 1;
+    }
+    return getRoute();
 }
 
 MapRoute* MapRouteCollection::getCurrentP()
 {
+    if (mRouteNow < 0 || mRouteNow >= mCollection.size()) {   // M9
+        return nullptr;
+    }
     return &(mCollection[mRouteNow]);
 }
 

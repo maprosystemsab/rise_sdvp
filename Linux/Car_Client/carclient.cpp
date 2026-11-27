@@ -103,6 +103,11 @@ CarClient::CarClient(QObject *parent) : QObject(parent)
     connect(mKursTimer, SIGNAL(timeout()), this, SLOT(kursTick()));
     mKursTimer->start(200);
 
+    // Länkvakten mot RControlStation (se lankTick).
+    mLankTimer = new QTimer(this);
+    connect(mLankTimer, SIGNAL(timeout()), this, SLOT(lankTick()));
+    mLankTimer->start(200);
+
     mLogFlushTimer = new QTimer(this);
     mLogFlushTimer->start(2000);  // 2 second log flush interval
     mRtklibRunning = false;
@@ -243,6 +248,8 @@ void CarClient::connectSerial(QString port, int baudrate)
 
     mPacketInterface->stopUdpConnection();
     mPacketInterface->getState(255); // To get car ID
+    // Bil-ID:t skickas några gånger efter varje (åter)anslutning (se reconnectTimerSlot).
+    mSetIdKvar = 3;
 }
 
 /**
@@ -441,6 +448,7 @@ bool CarClient::enableLogging(QString directory)
     dir.mkpath(directory);
 
     // Set log file path and open
+    mLogDir = directory;
     mLog.setFileName(directory + "/" + name);
     return mLog.open(QIODevice::ReadWrite | QIODevice::Truncate);
 }
@@ -968,8 +976,12 @@ void CarClient::packetDataToSend(QByteArray &data)
             double lat = vb.vbPopFrontDouble64(1.0e16);
             double lon = vb.vbPopFrontDouble64(1.0e16);
             qDebug() << "setting ENU ref";
-            stopStr2Str();
-            startStr2Str(lat,lon);
+            // Granskningen L-C6: utan NTRIP-uppgifter (CMD_SET_USER/PWD) startades str2str
+            // med tomma uppgifter (och stoppades först, 1,5 s blockering) i onödan.
+            if (!mUsr.isEmpty() && !mPwd.isEmpty()) {
+                stopStr2Str();
+                startStr2Str(lat,lon);
+            }
         } else if (cmd == CMD_CLEAR_UWB_ANCHORS) {
             mUwbAnchorsNow.clear();
         } else if (cmd == CMD_ADD_UWB_ANCHOR) {
@@ -1082,8 +1094,13 @@ void CarClient::reconnectTimerSlot()
                                                                       0.0));
     }
 
-    // Set ID of board on regular basis. In case reprogramming is done.
-    if (mSerialPort->isOpen() && mCarIdToSet >= 0 && mCarIdToSet < 255) {
+    // Bil-ID:t till kortet efter att serieporten (åter)anslutits, t.ex. efter
+    // omprogrammering (USB räknas då om). Förut skickades det var 2:a sekund för alltid,
+    // och terminalkommandot nollställde kortets heartbeat, så heartbeat mätte bara att
+    // Car_Client levde (granskningen 2026-11-24, K4). Firmware 30.33 nollställer inte längre
+    // heartbeat på terminalkommandon, men det behövs inte heller oftare än så här.
+    if (mSerialPort->isOpen() && mCarIdToSet >= 0 && mCarIdToSet < 255 && mSetIdKvar > 0) {
+        mSetIdKvar--;
         mPacketInterface->sendTerminalCmd(255, QString("set_id_quiet %1").arg(mCarIdToSet));
     }
 }
@@ -1108,8 +1125,10 @@ void CarClient::readPendingDatagrams()
         if (grasPaket(datagram)) {
             continue;
         }
+        // Nödstoppsspärren bedöms på paketet som det kom (se tcpRx).
+        const QByteArray original = datagram;
         hinderFilter(datagram);
-        if (nodstoppSparrar(datagram)) {
+        if (nodstoppSparrar(original)) {
             continue;
         }
         mPacketInterface->sendPacket(datagram);
@@ -1155,6 +1174,7 @@ void CarClient::logLineUsbReceived(quint8 id, QString str)
     if (mLog.isOpen()) {
         qDebug() << "Writing to log: " << str;
         mLog.write(str.toLocal8Bit());
+        loggRotera();
     }
 }
 
@@ -1240,11 +1260,24 @@ void CarClient::tcpRx(QByteArray &data)
 {
     qDebug() << "In CarClient::tcpRx";
     qDebug() << "data: " << data;
+
+    // Länkvakten: allt som kommer från RControlStation räknas (RCS skickar heartbeat var 300 ms).
+    mRcsSenast.start();
+    mRcsHarSkickat = true;
+    if (mLankStoppad) {
+        mLankStoppad = false;
+        qWarning() << "Länkvakt: trafik från RControlStation igen (autopiloten startas inte av sig själv)";
+    }
+
     if (grasPaket(data)) {
         return;
     }
+    // Nödstoppsspärren bedöms på paketet som det kom från föraren, före lidarfiltret
+    // (granskningen 2026-11-24, H-C4): gas som lidarn skalat till 0 är inget stoppkommando
+    // och får inte släppa spärren efter ett nödstopp.
+    const QByteArray original = data;
     hinderFilter(data);
-    if (nodstoppSparrar(data)) {
+    if (nodstoppSparrar(original)) {
         return;
     }
     mPacketInterface->sendPacket(data);
@@ -1254,6 +1287,9 @@ void CarClient::tcpConnectionChanged(bool connected, QString address)
 {
     if (connected) {
         qDebug() << "TCP connection from" << address << "accepted";
+        mRcsSenast.start();
+        mRcsHarSkickat = false;
+        mLankStoppad = false;
     } else {
         qDebug() << "Disconnected TCP from" << address;
 
@@ -1261,9 +1297,12 @@ void CarClient::tcpConnectionChanged(bool connected, QString address)
         // i stället för att vänta på firmwarens heartbeat-timeout (3 s = flera
         // dm rullning). CURRENT_BRAKE med 0 ström = ingen kördrift, centrerad
         // styrning -> roboten slutar få köruppmaningar omedelbart.
-        if (mCarId != 255) {
-            mPacketInterface->setRcControlCurrentBrake(mCarId, 0.0, 0.0);
-        }
+        // Bromsen ovan skickas i lankStopp, tillsammans med (firmware 30.33) autopiloten av
+        // och stopp direkt (även bandvagnsvändning). Lidarn får inte heller starta
+        // autopiloten igen (granskningen H-C2).
+        lankStopp("RControlStation frånkopplad");
+        mRcsHarSkickat = false;
+        mLankStoppad = false;
     }
 }
 
@@ -1383,10 +1422,26 @@ void CarClient::setCarIdToSet(int carIdToSet)
 bool CarClient::setUnixTime(qint64 t)
 {
     // https://askubuntu.com/questions/159007/how-do-i-run-specific-sudo-commands-without-a-password
+    // Granskningen 2026-11-24, M-C2: anropas för varje RAWX (5 Hz) så länge klockan går
+    // fel. Förut kunde sudo vänta på lösenord i 5 s i en nästlad händelseloop varje gång.
+    // Nu: sudo -n (aldrig fråga), högst ett försök per minut, och exit-koden kontrolleras.
+    static QElapsedTimer senastForsok;
+    if (senastForsok.isValid() && senastForsok.elapsed() < 60000) {
+        return false;
+    }
+    senastForsok.start();
     QProcess process;
     process.setEnvironment(QProcess::systemEnvironment());
-    process.start("sudo", QStringList() << "date" << "+%s" << "-s" << QString("@%1").arg(t));
-    return waitProcess(process, 5000);
+    process.start("sudo", QStringList() << "-n" << "date" << "+%s" << "-s" << QString("@%1").arg(t));
+    if (!waitProcess(process, 3000)) {
+        return false;
+    }
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+        qWarning() << "sudo -n date misslyckades (sudoers-rad för date saknas?):"
+                   << process.readAllStandardError().trimmed();
+        return false;
+    }
+    return true;
 }
 
 void CarClient::printTerminal(QString str)
@@ -1498,7 +1553,8 @@ void CarClient::stopStr2Str() {
 // sitter här. Medan knappen är intryckt:
 //   - släpps inga körkommandon igenom (fart, styrning, servo, hydraulik, autopilot på),
 //   - skickar Car_Client själv "fart = 0" (aktivitet 10) var 200 ms och "autopilot av"
-//     varje sekund till styrkortet (styrkortets CMD_EMERGENCY_STOP gör ingenting).
+//     varje sekund till styrkortet, och från firmware 30.33 även CMD_EMERGENCY_STOP var
+//     200 ms (stoppar bandvagnsvändning och styrmotor direkt; äldre firmware ignorerar det).
 // När knappen dras ut förblir körningen spärrad tills föraren skickar ett stoppkommando:
 // spaken i neutralläge, Lås/AKTIVERA av (Robotstyrning) eller Stopp/Esc (RControlStation).
 // Roboten kan alltså aldrig börja köra av sig själv när knappen dras ut.
@@ -1581,6 +1637,12 @@ void CarClient::nodstoppTick()
             fart.append((char)NS_AKTIVITET_FART);
             fart.append(QByteArray(4, 0));
             mPacketInterface->sendPacket(fart);
+            // Firmware 30.33: allt stopp direkt, även en pågående bandvagnsvändning och
+            // styrmotorn (fart 0 ensamt väntade ut vändningen, granskningen H2).
+            QByteArray nod;
+            nod.append((char)255);
+            nod.append((char)NS_CMD_EMERGENCY_STOP);
+            mPacketInterface->sendPacket(nod);
             // Elverket (firmware 30.27): jorda Hondans stoppkabel. Äldre firmware
             // ignorerar okända kommandon.
             QByteArray gen;
@@ -1777,7 +1839,8 @@ void CarClient::kursTick()
     }
     const double kurs = d[0].toDouble(), acc = d[1].toDouble(), tid = d[2].toDouble();
     const int fix = d[3].toInt();
-    if (fix < 1 || QDateTime::currentMSecsSinceEpoch() / 1000.0 - tid > 1.0) {
+    const double alder = QDateTime::currentMSecsSinceEpoch() / 1000.0 - tid;
+    if (fix < 1 || alder > 1.0 || alder < -1.0) {   // tid i framtiden = trasig klocka (L-C1)
         return;
     }
     // Kompasskurs -> kortets yaw (robotd: kompass = 90 + yaw)
@@ -1822,6 +1885,7 @@ void CarClient::hinderTick()
     }
     if (!mHinderPa) {
         mApVantar = false;
+        mHinderAvstFaktor = 1.0;
         if (mHinder || mHinderFaktor < 1.0) {
             mHinder = false;
             mHinderFaktor = 1.0;
@@ -1840,7 +1904,8 @@ void CarClient::hinderTick()
     } else {
         const QStringList d = QString::fromLatin1(f.readLine()).split(' ', Qt::SkipEmptyParts);
         f.close();
-        if (d.size() < 5 || QDateTime::currentMSecsSinceEpoch() / 1000.0 - d[4].toDouble() > 0.5) {
+        const double alder = d.size() >= 5 ? QDateTime::currentMSecsSinceEpoch() / 1000.0 - d[4].toDouble() : 1e9;
+        if (alder > 0.5 || alder < -0.5) {   // gammal eller i framtiden (granskningen L-C1)
             sparr = "lidarn svarar inte";
         } else {
             if (d[0] != "-") {
@@ -1858,6 +1923,10 @@ void CarClient::hinderTick()
     mHinderFaktor = sparr.isEmpty() && fram >= 0.0
             ? qBound(0.0, (fram - STOPP_M) / (SAKTA_M - STOPP_M), 1.0)
             : (sparr.isEmpty() ? 1.0 : 0.0);
+    // Autopilotstart spärras bara på avstånd/lidarfel, inte av gräsläget (H-C3).
+    mHinderAvstFaktor = mHinderFaktor;
+    mHinderOrsak = !sparr.isEmpty() ? sparr
+            : (fram >= 0.0 ? QString("något %1 m framför roboten").arg(fram, 0, 'f', 1) : QString());
     // Gräsläget: sakta (högst hälften av gasen framåt).
     if (gras) {
         mHinderFaktor = qMin(mHinderFaktor, GRAS_FAKTOR);
@@ -1928,7 +1997,9 @@ void CarClient::hinderTick()
     // "<gasfaktor 0..1> <unix-s> <närmaste fram m eller -> <text>"
     QString text = sparr;
     if (text.isEmpty() && mHinderFaktor < 1.0) {
-        text = QString("något %1 m framför roboten").arg(fram, 0, 'f', 1);
+        // Gräsläget utan hinder gav "-1.0 m framför roboten" (granskningen L-C3).
+        text = fram >= 0.0 ? QString("något %1 m framför roboten").arg(fram, 0, 'f', 1)
+                           : QString("gräsläge: sakta fart");
     }
     static QElapsedTimer skrivet;
     static QString sistText;
@@ -1982,7 +2053,18 @@ void CarClient::hinderFilter(QByteArray &data)
     // autopiloten startas inte igen av lidarn).
     if (cmd == 59) {
         mApOnskad = data[2] != 0;
-        mApVantar = mApOnskad && mHinderFaktor < 1.0;
+        mApVantar = false;
+        // Hinder inom sakta-avståndet (eller lidarn ser inte): autopiloten startar inte,
+        // och föraren får veta varför. Förut skrevs AP-på tyst om till AP-av och
+        // autopiloten startade av sig själv 3 s efter att det blivit fritt, även när
+        // gräsläget slocknade eller länken till RCS var borta (granskningen 2026-11-24, H-C3).
+        if (mApOnskad && mHinderAvstFaktor < 1.0) {
+            data[2] = 0;
+            mApOnskad = false;
+            hinderMeddela("Autopiloten startar inte: " + (mHinderOrsak.isEmpty()
+                    ? QString("hinder framför roboten") : mHinderOrsak)
+                    + " (lidarn). Starta igen när det är fritt.");
+        }
     } else if (((cmd == 125 && data.size() >= 7 && (quint8)data[2] == 10)
                 || (cmd == 121 && data.size() >= 7 && (quint8)data[2] != NS_RC_MODE_CURRENT_BRAKE))
                && nsInt32(data, 3) != 0) {
@@ -2003,8 +2085,8 @@ void CarClient::hinderFilter(QByteArray &data)
         data[ind + 2] = (char)((n >> 8) & 0xFF);
         data[ind + 3] = (char)(n & 0xFF);
     };
-    if (cmd == 59) {                                    // CMD_AP_SET_ACTIVE: startar inte med hinder inom 4 m
-        data[2] = 0;
+    if (cmd == 59) {
+        // CMD_AP_SET_ACTIVE: hanterat ovan (spärras bara på avstånd, inte av gräsläget).
     } else if (cmd == 125 && data.size() >= 7) {        // CMD_RC_CONTROL_ADV
         const quint8 akt = (quint8)data[2];
         if (akt == 10 || akt == 20 || akt == 21) {
@@ -2034,4 +2116,97 @@ void CarClient::skickaTillKlienter(const QByteArray &data)
         mUdpSocket->writeDatagram(toSend, mHostAddress, mUdpPort);
     }
     mTcpServer->packet()->sendPacket(toSend);
+}
+
+// ---------------------------------------------------------------------------
+// Länkvakt mot RControlStation (granskningen 2026-11-24, K4/H-C1)
+//
+// RControlStation skickar CMD_HEARTBEAT var 300 ms (och tillståndsfrågor) så länge den är
+// ansluten. Kommer ingenting på LANK_STOPP_MS är länken död (4G/WireGuard tyst borta):
+// Car_Client stänger av autopiloten och stoppar roboten själv, en gång tills trafiken
+// kommer tillbaka. TCP märker en halvöppen länk först efter TCP_USER_TIMEOUT (5 s) eller,
+// utan den, ca 15 min. Har det varit tyst i LANK_SLAPP_MS släpps anslutningen så att RCS
+// kan ansluta på nytt. Statusskärmens UDP räknas inte.
+// Anslutningar som aldrig skickat något (RCS som inte känner igen kortet än) rörs inte.
+// ---------------------------------------------------------------------------
+
+namespace {
+const qint64 LANK_STOPP_MS = 2000;
+const qint64 LANK_SLAPP_MS = 10000;
+}
+
+void CarClient::lankTick()
+{
+    if (!mTcpServer->isClientConnected() || !mRcsHarSkickat || !mRcsSenast.isValid()) {
+        return;
+    }
+    const qint64 tyst = mRcsSenast.elapsed();
+    if (tyst > LANK_STOPP_MS && !mLankStoppad) {
+        mLankStoppad = true;
+        lankStopp(QString("ingen trafik från RControlStation på %1 s").arg(tyst / 1000.0, 0, 'f', 1));
+    }
+    if (tyst > LANK_SLAPP_MS) {
+        qWarning() << "Länkvakt: ingen trafik från RControlStation på" << tyst / 1000 << "s, släpper anslutningen";
+        mTcpServer->dropClient();   // -> tcpConnectionChanged(false)
+    }
+}
+
+// Autopiloten av och roboten stoppad, utan RControlStation. Lidarn får inte heller starta
+// autopiloten igen (granskningen H-C2).
+void CarClient::lankStopp(const QString &orsak)
+{
+    qWarning() << "Länkvakt:" << orsak << "- autopiloten av och stopp";
+    mApOnskad = false;
+    mApVantar = false;
+
+    QByteArray ap;
+    ap.append((char)255);
+    ap.append((char)NS_CMD_AP_SET_ACTIVE);
+    ap.append((char)0);
+    ap.append((char)0);
+    mPacketInterface->sendPacket(ap);
+
+    QByteArray nod;   // firmware 30.33; äldre ignorerar
+    nod.append((char)255);
+    nod.append((char)NS_CMD_EMERGENCY_STOP);
+    mPacketInterface->sendPacket(nod);
+
+    QByteArray fart;  // äldre firmware: fart 0 med gasrampen
+    fart.append((char)255);
+    fart.append((char)NS_CMD_RC_CONTROL_ADV);
+    fart.append((char)NS_AKTIVITET_FART);
+    fart.append(QByteArray(4, 0));
+    mPacketInterface->sendPacket(fart);
+
+    if (mCarId != 255) {
+        mPacketInterface->setRcControlCurrentBrake(mCarId, 0.0, 0.0);
+    }
+}
+
+// --logusb (granskningen 2026-11-24, M-C3): ny fil var 50:e MB, och de äldsta loggarna
+// tas bort så att katalogen håller sig under 1 GB (SD-kortet fylldes annars med 10 Hz-loggning).
+void CarClient::loggRotera()
+{
+    const qint64 MAX_FIL = 50LL * 1024 * 1024;
+    const qint64 MAX_TOTALT = 1024LL * 1024 * 1024;
+    if (mLogDir.isEmpty() || mLog.size() < MAX_FIL) {
+        return;
+    }
+    mLog.close();
+    QDir dir(mLogDir);
+    QFileInfoList filer = dir.entryInfoList(QStringList() << "LOG_*.log", QDir::Files, QDir::Time | QDir::Reversed);
+    qint64 totalt = 0;
+    for (const QFileInfo &fi : filer) {
+        totalt += fi.size();
+    }
+    for (const QFileInfo &fi : filer) {   // äldst först
+        if (totalt <= MAX_TOTALT - MAX_FIL) {
+            break;
+        }
+        totalt -= fi.size();
+        QFile::remove(fi.absoluteFilePath());
+    }
+    if (!enableLogging(mLogDir)) {
+        qWarning() << "Loggen kunde inte öppnas igen i" << mLogDir;
+    }
 }

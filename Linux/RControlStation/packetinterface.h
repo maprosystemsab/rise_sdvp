@@ -37,7 +37,7 @@ public:
     bool sendPacket(const unsigned char *data, unsigned int len_packet);
     bool sendPacket(QByteArray data);
     bool sendPacketAck(const unsigned char *data, unsigned int len_packet,
-                       int retries, int timeoutMs = 200);
+                       int retries, int timeoutMs = 1000); // 1 s per försök: över 4G/TCP räckte inte 200 ms (M7)
     void processData(QByteArray &data);
     void processPacket(const unsigned char *data, int len);
     void startUdpConnection(QHostAddress ip, int port);
@@ -92,6 +92,8 @@ signals:
     void nmeaRadioReceived(quint8 id, QByteArray data);
     void configurationReceived(quint8 id, MAIN_CONFIG conf);
     void enuRefReceived(quint8 id, double lat, double lon, double height);
+    // satt: 1 = kortets nollpunkt satt sedan start, 0 = inbyggd startpunkt, -1 = okänt (före 30.33)
+    void enuRefStatusReceived(quint8 id, double lat, double lon, double height, int satt);
     void logLineUsbReceived(quint8 id, QString str);
     void systemTimeReceived(quint8 id, qint32 sec, qint32 usec);
     void rebootSystemReceived(quint8 id, bool powerOff);

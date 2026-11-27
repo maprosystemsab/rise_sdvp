@@ -652,9 +652,14 @@ void MapWidget::mouseMoveEvent(QMouseEvent *e)
         mMouseLastY = y;
     }
 
-    if (mRoutePointSelected >= 0) {
-        getCurrentPoint()->setXY(mousePosMap.getX(), mousePosMap.getY());
-//        mPaths->getCurrent()[mRoutePointSelected].setXY(mousePosMap.getX(), mousePosMap.getY());
+    // Granskningen 2026-11-24 H6: förut flyttades närmaste banpunkt med musen vid VARJE
+    // dragning av kartan (punkten valdes vid varje klick), och det kraschade utan bana.
+    // Nu flyttas en punkt bara när den greps med Shift + vänsterklick nära punkten.
+    if (mRoutePointSelected >= 0 && mDragPunkt && (e->buttons() & Qt::LeftButton)) {
+        LocPoint *lp = getCurrentPoint();
+        if (lp) {
+            lp->setXY(mousePosMap.getX(), mousePosMap.getY());
+        }
         update();
     }
 /*
@@ -736,9 +741,19 @@ void MapWidget::changeField(QMouseEvent *e,LocPoint mousePosMap)
     } else
     {
         qDebug() << "not close";
+        // M9: utan fält (tom lista) eller med ett ogiltigt fältnummer kraschade det här.
+        if (getFieldNow() < 0 || getFieldNow() >= mFields->size()) {
+            if (!(e->buttons() & Qt::LeftButton)) {
+                update();
+                return;
+            }
+            setFieldNow(qMax(0, mFields->size()));
+        }
         MapRoute& currentRoute=mFields->at(getFieldNow());
         if (e->buttons() & Qt::LeftButton) {
-            currentRoute.insert(mRoutePointSelected,mousePosMap);
+            // Närmaste punkten kan höra till ett annat fält: håll index inom detta fält.
+            int ind = qBound(0, mRoutePointSelected, currentRoute.size());
+            currentRoute.insert(ind,mousePosMap);
         }  else if (e->buttons() & Qt::RightButton) {
             qDebug() << "Pressed right key";
             qDebug() << mRoutePointSelected;
@@ -826,9 +841,7 @@ void MapWidget::mousePressEventFields(QMouseEvent *e)
             xyz[1] = p.y() / 1000.0;
             xyz[2] = 0.0;
             utility::enuToLlh(iLlh, xyz, llh);
-            mRefLat = llh[0];
-            mRefLon = llh[1];
-            mRefHeight = 0.0;
+            setEnuRef(llh[0], llh[1], 0.0); // banorna ligger kvar på samma plats (K2)
         }
         update();
     }
@@ -918,6 +931,8 @@ void MapWidget::mousePressEventPaths(QMouseEvent *e)
         mMouseLastX = e->pos().x();
         mMouseLastY = e->pos().y();
     }
+
+    mDragPunkt = false;   // H6: sätts bara av Shift + vänsterklick nära en punkt (nedan)
 
     QPoint mousePosWidget = e->pos();
     LocPoint mousePosMap;
@@ -1012,6 +1027,7 @@ void MapWidget::mousePressEventPaths(QMouseEvent *e)
             if (e->buttons() & Qt::LeftButton) {
     //            qDebug() << "Shift left";
                 if (routeFound) {
+                    mDragPunkt = true;   // H6: punkten följer musen tills knappen släpps
   /*                  qDebug() << "Found route";
                     qDebug() << "Size: " << currentRoute->size();
                     qDebug() << "Pos: " << mRoutePointSelected;*/
@@ -1059,9 +1075,7 @@ void MapWidget::mousePressEventPaths(QMouseEvent *e)
             xyz[1] = p.y() / 1000.0;
             xyz[2] = 0.0;
             utility::enuToLlh(iLlh, xyz, llh);
-            mRefLat = llh[0];
-            mRefLon = llh[1];
-            mRefHeight = 0.0;
+            setEnuRef(llh[0], llh[1], 0.0); // banorna ligger kvar på samma plats (K2)
         }
         update();
     }
@@ -1172,6 +1186,7 @@ void MapWidget::mouseReleaseEventFields(QMouseEvent *e)
         mMouseLastY = 1000000;
         mRoutePointSelected = -1;
         mAnchorSelected = -1;
+        mDragPunkt = false;
     }
 }
 
@@ -1202,6 +1217,7 @@ void MapWidget::mouseReleaseEventPaths(QMouseEvent *e)
         mMouseLastY = 1000000;
         mRoutePointSelected = -1;
         mAnchorSelected = -1;
+        mDragPunkt = false;
     }
 }
 
@@ -2071,8 +2087,42 @@ void MapWidget::setDrawOpenStreetmap(bool drawOpenStreetmap)
     update();
 }
 
-void MapWidget::setEnuRef(double lat, double lon, double height)
+void MapWidget::setEnuRef(double lat, double lon, double height, bool flyttaBanor)
 {
+    const bool andrad = lat != mRefLat || lon != mRefLon || height != mRefHeight;
+    if (andrad && flyttaBanor) {
+        // Granskningen 2026-11-24 K2: förut flyttades banorna med nollpunkten (x/y låg kvar),
+        // så en ny nollpunkt (t.ex. vid anslutning) sköt alla banor lika långt som nollpunkten
+        // flyttade. Nu räknas varje punkt om: gammal ENU -> lat/lon/höjd -> ny ENU.
+        const double gammal[3] = {mRefLat, mRefLon, mRefHeight};
+        const double ny[3] = {lat, lon, height};
+        auto omrakna = [&gammal, &ny](LocPoint &p) {
+            double xyz[3] = {p.getX(), p.getY(), p.getHeight()};
+            double llh[3], ut[3];
+            utility::enuToLlh(gammal, xyz, llh);
+            utility::llhToEnu(ny, llh, ut);
+            p.setXY(ut[0], ut[1]);   // höjden (banans z) lämnas orörd, autopiloten kör i planet
+        };
+        int antal = 0;
+        for (MapRouteCollection *samling : {mFields, mPaths}) {
+            if (!samling) {
+                continue;
+            }
+            for (MapRoute &r : samling->mCollection) {
+                for (LocPoint &p : r.mRoute) {
+                    omrakna(p);
+                    antal++;
+                }
+                for (LocPoint &p : r.mInfoTrace) {
+                    omrakna(p);
+                }
+            }
+        }
+        if (antal > 0) {
+            qDebug().noquote() << QString("Ny nollpunkt %1, %2: %3 banpunkter omräknade (ligger kvar på samma plats)")
+                                  .arg(lat, 0, 'f', 8).arg(lon, 0, 'f', 8).arg(antal);
+        }
+    }
     mRefLat = lat;
     mRefLon = lon;
     mRefHeight = height;
@@ -2869,6 +2919,8 @@ bool MapWidget::loadXMLRoute(QXmlStreamReader* stream,bool isBorder)
     if (routes_found) {
 //        qDebug() << "found route";
         QList<QPair<int, MapRoute > > routes;
+        double filRef[3] = {mRefLat, mRefLon, mRefHeight};
+        bool filRefFinns = false;
 
         while (stream->readNextStartElement()) {
             QString name = stream->name().toString();
@@ -2898,6 +2950,21 @@ bool MapWidget::loadXMLRoute(QXmlStreamReader* stream,bool isBorder)
 
 //               unusedroutes.append(QPair<int, MapRoute >(id, route)); DOES NOT WORK
 //                routes.append(QPair<int, MapRoute >(id, routeCopy)); // DOES NOT WORK
+            } else if (name == "enuRef") {
+                // Banfilens nollpunkt (granskningen 2026-11-24 K2): x/y nedan räknas från den.
+                while (stream->readNextStartElement()) {
+                    QString name2 = stream->name().toString();
+                    if (name2 == "lat") {
+                        filRef[0] = stream->readElementText().toDouble();
+                    } else if (name2 == "lon") {
+                        filRef[1] = stream->readElementText().toDouble();
+                    } else if (name2 == "height") {
+                        filRef[2] = stream->readElementText().toDouble();
+                    } else {
+                        stream->skipCurrentElement();
+                    }
+                }
+                filRefFinns = true;
             } else if (name == "anchors") {
                 while (stream->readNextStartElement()) {
                     QString name2 = stream->name().toString();
@@ -2920,6 +2987,26 @@ bool MapWidget::loadXMLRoute(QXmlStreamReader* stream,bool isBorder)
                 qWarning() << "XML ERROR :" << stream->errorString();
                 qWarning() << stream->lineNumber() << stream->columnNumber();
             }
+        }
+        // Banfilen har en annan nollpunkt än kartan: räkna om punkterna så att banan hamnar
+        // på samma plats på jorden som när den sparades. Filer utan nollpunkt (äldre)
+        // antas ha kartans nuvarande nollpunkt, som förut.
+        mSenasteLaddNollpunkt = filRefFinns ? 1 : 0;
+        if (filRefFinns && (filRef[0] != mRefLat || filRef[1] != mRefLon || filRef[2] != mRefHeight)) {
+            const double ny[3] = {mRefLat, mRefLon, mRefHeight};
+            for (QPair<int, MapRoute > &r: routes) {
+                for (LocPoint &p : r.second.mRoute) {
+                    double xyz[3] = {p.getX(), p.getY(), p.getHeight()};
+                    double llh[3], ut[3];
+                    utility::enuToLlh(filRef, xyz, llh);
+                    utility::llhToEnu(ny, llh, ut);
+                    p.setXY(ut[0], ut[1]);
+                }
+            }
+            mSenasteLaddNollpunkt = 2;
+            qDebug().noquote() << QString("Banfilens nollpunkt %1, %2 skiljer sig från kartans %3, %4: banorna omräknade")
+                                  .arg(filRef[0], 0, 'f', 8).arg(filRef[1], 0, 'f', 8)
+                                  .arg(mRefLat, 0, 'f', 8).arg(mRefLon, 0, 'f', 8);
         }
         for (QPair<int, MapRoute > r: routes) {
             if (r.first >= 0) {
@@ -2950,6 +3037,17 @@ bool MapWidget::loadXMLRoute(QXmlStreamReader* stream,bool isBorder)
     return routes_found;
 }
 
+// Nollpunkten som banornas x/y räknas från sparas i banfilen (granskningen 2026-11-24 K2),
+// så att filen kan laddas rätt även när kartan har en annan nollpunkt.
+void MapWidget::writeXMLEnuRef(QXmlStreamWriter* stream)
+{
+    stream->writeStartElement("enuRef");
+    stream->writeTextElement("lat", QString::number(mRefLat, 'f', 10));
+    stream->writeTextElement("lon", QString::number(mRefLon, 'f', 10));
+    stream->writeTextElement("height", QString::number(mRefHeight, 'f', 3));
+    stream->writeEndElement();
+}
+
 void MapWidget::saveXMLCurrentRoute(QXmlStreamWriter* stream)
 {
     stream->setAutoFormatting(true);
@@ -2970,6 +3068,8 @@ void MapWidget::saveXMLCurrentRoute(QXmlStreamWriter* stream)
         qDebug() << "Acting on path";
     }
     currentRoute->saveXMLRoute(stream, false, 0);
+    // Sist, efter banorna: äldre RCS slutar läsa vid okända element men har då redan banorna.
+    writeXMLEnuRef(stream);
 
     stream->writeEndDocument();
 }
@@ -3046,6 +3146,8 @@ void MapWidget::saveXMLRoutes(QXmlStreamWriter* stream, bool withId)
             routes.at(i).saveXMLRoute(stream,i,withId);
         }
     }
+    // Sist, efter banorna: äldre RCS slutar läsa vid okända element men har då redan banorna.
+    writeXMLEnuRef(stream);
     stream->writeEndDocument();
 }
 
