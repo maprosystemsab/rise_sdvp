@@ -381,6 +381,7 @@ MainWindow::MainWindow(QWidget *parent) :
     mSupportedFirmwares.append(qMakePair(30, 32)); // + elverkets tidsöverslag rättat, spänningsvakt, stoppvakt, mjuk laddström
     mSupportedFirmwares.append(qMakePair(30, 33)); // + heartbeat bara från förarens trafik, nödstopp stoppar allt, nollpunkt/ruttgräns/autopiloträttningar
     mSupportedFirmwares.append(qMakePair(31, 1)); // ny huvudversion 31: som 30.33, heartbeat 1,0 s som grundvärde
+    mSupportedFirmwares.append(qMakePair(31, 2)); // + elverket: laddström 30 A och körtak 0,75 som grundvärden
 
     ui->mapStreamNmeaFollowBox->setChecked(true);
 

@@ -91,7 +91,7 @@ static float m_paus_s = 3.0f;		// mellan försöken
 static float m_startvarv = 1600.0f;	// varv/min: släpp vevningen och kolla (vevningen själv når ca 1100)
 static float m_gaarvarv = 1300.0f;	// varv/min som Hondan måste hålla själv
 static float m_kolla_s = 0.8f;
-static float m_ladd_a = 35.0f;		// laddström IN I BATTERIET (A); 35 A ≈ 1,9 kW, Marvin körde ca 2 kW
+static float m_ladd_a = 30.0f;		// laddström IN I BATTERIET (A). 31.2: 30 A (förut 35): provet 25/11 gav 29,8 A, 1,57 kW stadigt med kall motor och FET; 35 A provades aldrig klart (Jonte 27/11: tidsvinsten är liten)
 // Verkningsgrad motor + Maxim+ vid bromsning: batteriström = motorström · duty · verk.
 // Prov 18/11 (FMV .13): inställt 10/20/30/35 A gav 8,7/17,4/26,1/30,4 A in i batteriet = 0,87.
 static float m_verk = 0.87f;
@@ -115,7 +115,7 @@ static float m_varm_a = 5.0f;		// laddström under varmladdningen
 #define GEN_VARM_RAMP_S		60.0f	// sedan upp till `ladd` på en minut
 static float m_stoppvarv = 800.0f;	// under detta i 1 s under laddning = tjuvstopp
 static float m_maxvarv = 4200.0f;	// GX200 är regulerad till ca 3600
-static float m_tak = 0.5f;			// drivningens duty-faktor medan elverket är igång
+static float m_tak = 0.75f;			// drivningens duty-faktor medan elverket är igång. 31.2: 0,75 (förut 0,5), höjt när laddströmmen sänktes till 30 A
 static float m_full_v = 53.6f;		// stoppa laddningen över denna spänning (0 = av); 4 × 12 V LiFePO4 i serie: 13,4 V/batteri ≈ 80 %
 // Laddströmmen trappas ned linjärt de sista V före `full`. 30.32: 1,0 V (förut 0,6) och
 // ändringstakten ovan: med 0,6 V blev slingförstärkningen 35/0,6 · 0,065 ≈ 4.

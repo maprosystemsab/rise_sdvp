@@ -40,7 +40,7 @@ int main(void){
   int fel=0; const float ladd_std=m_ladd_a;
   printf("TEST 1: normal start -> laddar -> stopp\n"); nollstall();
   generator_start(); kor(8); rapport("efter 8 s"); if(m_lage!=GEN_LADDAR||!gar) fel++;
-  printf("    drivfaktor under laddning = %.2f\n", generator_effekt_faktor()); if(generator_effekt_faktor()!=0.5f) fel++;
+  printf("    drivfaktor under laddning = %.2f\n", generator_effekt_faktor()); if(generator_effekt_faktor()!=0.75f) fel++;
   generator_stopp(); kor(6); rapport("efter stopp"); if(m_lage!=GEN_AV||gar||kill_open) fel++;
   printf("TEST 2: Hondan tänder inte\n"); nollstall(); kan_tanda=false;
   generator_start(); kor(25); rapport("efter 25 s"); if(m_lage!=GEN_STOPPAD_FEL||m_fel!=GEN_FEL_STARTADE_INTE||kill_open) fel++;
@@ -61,7 +61,7 @@ int main(void){
   kor(m_varm_vila_min*60); printf("    efter varmvila %.0f min: batteriström = %.1f A\n", m_varm_vila_min, batt()); if(m_lage!=GEN_LADDAR||fabsf(batt()-m_varm_a)>0.05f) fel++;
   kor(m_varm_min*60+70); printf("    batteriström efter %.0f min = %.1f A (motor %.1f A)\n", m_varm_vila_min+m_varm_min+1.2f, batt(), cmd_brake); if(fabsf(batt()-m_ladd_a)>0.05f) fel++;
   generator_stopp(); kor(6); m_varm_min=0; m_varm_vila_min=0; nollstall(); generator_start(); kor(22); printf("    varmtid 0 (sommar): batteriström efter 22 s = %.1f A\n", batt()); if(fabsf(batt()-m_ladd_a)>0.05f) fel++;
-  m_ladd_a=60; kor(2); printf("    ladd 60: motor %.1f A (tak laddmax %.0f)\n", cmd_brake, m_laddmax_a); if(fabsf(cmd_brake-m_laddmax_a)>0.05f) fel++; m_ladd_a=ladd_std; generator_stopp(); kor(6); m_varm_min=5; m_varm_vila_min=5;
+  m_ladd_a=60; kor(5); /* 31.2: från 30 A tar rampen (2 A/s) längre tid upp till taket än från 35 A */ printf("    ladd 60: motor %.1f A (tak laddmax %.0f)\n", cmd_brake, m_laddmax_a); if(fabsf(cmd_brake-m_laddmax_a)>0.05f) fel++; m_ladd_a=ladd_std; generator_stopp(); kor(6); m_varm_min=5; m_varm_vila_min=5;
   printf("TEST 9b: hoppa över uppvärmningen (sommar) och fasen i statuspaketet\n"); nollstall(); generator_start(); kor(8);
   { unsigned char b[64]; int n=generator_status_paket(b,1); printf("    paket %d byte, fas %d, kvar %d s\n", n, b[15], (b[16]<<8)|b[17]); if(n!=18||b[15]!=1||((b[16]<<8)|b[17])<200) fel++; }
   generator_hoppa_uppvarmning(); kor(1); printf("    1 s efter hoppa: batteriström = %.1f A (rampar 2 A/s, inget hopp)\n", batt()); if(batt()>2.0f*1.0f+0.3f) fel++;
@@ -74,9 +74,9 @@ int main(void){
   printf("TEST 12: nedtrappning nära fullt (53,3 V av 53,6)\n"); nollstall(); generator_start(); kor(25); for(int i=0;i<23;i++){ st.v_in+=0.1f; kor(0.2f); } kor(6);
   float vant=m_ladd_a*(m_full_v-st.v_in)/m_trappa_v; printf("    batteriström vid %.1f V = %.1f A (väntat %.1f)\n", st.v_in, batt(), vant); if(fabsf(batt()-vant)>0.3f||m_lage!=GEN_LADDAR) fel++;
   st.v_in=51; generator_stopp(); kor(6); m_varm_min=5; m_varm_vila_min=5;
-  printf("TEST 13: förluster 13 %% utan STATUS 4: batteriströmmen blir ändå inställd (35 A)\n"); nollstall(); m_varm_min=0; m_varm_vila_min=0; sim_verk=0.87f; sim_status4=false;
+  printf("TEST 13: förluster 13 %% utan STATUS 4: batteriströmmen blir ändå inställd (30 A)\n"); nollstall(); m_varm_min=0; m_varm_vila_min=0; sim_verk=0.87f; sim_status4=false;
   generator_start(); kor(25); printf("    ladd %.0f A: batteri %.1f A (motor %.1f A, utan verk hade det blivit %.1f A)\n", m_ladd_a, batt(), cmd_brake, m_ladd_a*sim_verk);
-  if(m_lage!=GEN_LADDAR||fabsf(batt()-m_ladd_a)>0.3f||ladd_std!=35.0f) fel++;
+  if(m_lage!=GEN_LADDAR||fabsf(batt()-m_ladd_a)>0.3f||ladd_std!=30.0f) fel++;
   for(int k=10;k<=30;k+=10){ m_ladd_a=k; kor(8); printf("    ladd %d A: batteri %.1f A\n", k, batt()); if(fabsf(batt()-k)>0.3f) fel++; } m_ladd_a=ladd_std; generator_stopp(); kor(6);
   printf("TEST 14: verkliga förluster 20 %% (verk 0,87 fel), STATUS 4 hörs: rättas mot uppmätt ström\n"); nollstall(); m_varm_min=0; m_varm_vila_min=0; sim_verk=0.80f; sim_status4=true; m_ladd_a=30;
   generator_start(); kor(5); printf("    efter 5 s: batteri %.1f A, rättning %+.1f A\n", batt(), m_ladd_korr_a);
@@ -96,7 +96,7 @@ int main(void){
   sim_now+=2000*SIM_TICK_PER_MS; sim_antal_vagras=0; generator_start(); kor(1); rapport("start efter släppt nödstopp"); if(sim_antal_vagras!=0||(m_lage!=GEN_VEVAR&&m_lage!=GEN_KOLLAR)) fel++; generator_stopp(); kor(6);
 
   // ---------------- 30.32 ----------------
-  printf("TEST 16: lång vinterladdning (35 min) med ChibiOS riktiga ST2MS: varmvila 0 A -> 5 A -> 35 A och kvar på 35 A\n");
+  printf("TEST 16: lång vinterladdning (35 min) med ChibiOS riktiga ST2MS: varmvila 0 A -> 5 A -> 30 A och kvar på 30 A\n");
   nollstall(); m_varm_vila_min=5; m_varm_min=5; generator_start(); kor(3);
   { float t=3; int fas_fel=0; float min_full=99, max_vila=0, min_varm=99, max_varm=0;
     while(t<35*60){ kor(1); t+=1;
