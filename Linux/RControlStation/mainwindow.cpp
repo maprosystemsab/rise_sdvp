@@ -6596,8 +6596,17 @@ void MainWindow::genVisa(const QByteArray &pkt)
     if (lage == 6 && fel >= 1 && fel <= 11) {
         t = QString("<b style='color:#c62828'>FEL: %1</b>").arg(felText[fel]);
     }
-    if (hors) {
-        t += QString("<br>%1 varv/min, %2 A").arg(varv).arg(strom, 0, 'f', 1);
+    if (hors && lage == 4 && strom < -1.0 && varv > 1000 && volt > 1.0) {
+        // Laddeffekt i stället för motorström (Jonte 1/12): `strom` är generatormotorns fasström
+        // (negativ = genererar), inte strömmen in i batteriet. Effekten in i batteriet följer
+        // |fasström| × varv: P ≈ 0,0076 × |A| × varv/min, uppmätt mot Maxim+ batteriström
+        // (laddprov 24/11, 25/11, 1/12 vid 1–1,6 kW, 3700–3800 varv): inom ±3 %.
+        const double effekt = 0.0076 * -strom * varv;
+        t += QString("<br><b>%1 W</b> in i batteriet (%2 A), %3 V<br>%4 varv/min")
+                 .arg(qRound(effekt / 10.0) * 10).arg(effekt / volt, 0, 'f', 1)
+                 .arg(volt, 0, 'f', 1).arg(varv);
+    } else if (hors) {
+        t += QString("<br>%1 varv/min").arg(varv);
         if (volt > 1.0) {
             t += QString(", %1 V").arg(volt, 0, 'f', 1);
         }
