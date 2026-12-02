@@ -382,6 +382,7 @@ MainWindow::MainWindow(QWidget *parent) :
     mSupportedFirmwares.append(qMakePair(30, 33)); // + heartbeat bara från förarens trafik, nödstopp stoppar allt, nollpunkt/ruttgräns/autopiloträttningar
     mSupportedFirmwares.append(qMakePair(31, 1)); // ny huvudversion 31: som 30.33, heartbeat 1,0 s som grundvärde
     mSupportedFirmwares.append(qMakePair(31, 2)); // + elverket: laddström 30 A och körtak 0,75 som grundvärden
+    mSupportedFirmwares.append(qMakePair(31, 3)); // + elverket: full 54,2 V och nedtrappning 0,6 V; autopilotens fartskala sparas i styrkortet
 
     ui->mapStreamNmeaFollowBox->setChecked(true);
 

@@ -122,11 +122,13 @@ bool motor_test_spin(uint8_t vesc_id) {
 }
 
 static void diff_las_sparat(void);
+static void ap_las_sparat(void);
 // 30.33: motor_nodstopp rör CAN och autopiloten. Nödstoppstråden (DI1) startar före dem.
 static volatile bool m_init_klar = false;
 
 void motor_control_init(void) {
 	diff_las_sparat();
+	ap_las_sparat();
 	chBSemObjectInit(&m_test_spin_sem, true);
 	chThdCreateStatic(test_spin_thread_wa, sizeof(test_spin_thread_wa), NORMALPRIO,
 			test_spin_thread, NULL);
@@ -864,8 +866,18 @@ static bool ap_styr_bakben(float steering_angle_rad) {
 // Autopilotens fart på RobAnt: framkoppling (duty = fart / m_ap_ms_per_duty) plus
 // en långsam I-del på skillnaden mot hastighetsgivaren. Går ut som manuell gas
 // (skicka_fart): differential och gasramp med 20/21, annars direkt duty.
-static float m_ap_ms_per_duty = 1.27f;	// mk1: 0,7 duty -> ca 3,2 km/h
+static float m_ap_ms_per_duty = 1.27f;	// mk1: 0,7 duty -> ca 3,2 km/h. Sparas per maskin med `diff apfart` (31.3).
+static bool m_ap_fart_sparad = false;	// fartskalan kommer från styrkortets minne (31.3)
 static float m_ap_ki = 0.15f;			// duty per (m/s) och sekund
+
+/** Fartskalan sparad med `diff apfart` (FMV 1: 0,60, uppmätt 2/12); annars standardvärdet ovan. */
+static void ap_las_sparat(void) {
+	float x;
+	if (conf_general_diff_apfart(&x)) {
+		m_ap_ms_per_duty = x;
+		m_ap_fart_sparad = true;
+	}
+}
 static float m_ap_i = 0.0f;
 static systime_t m_ap_t = 0;
 
@@ -902,6 +914,8 @@ static void ap_fart(float speed) {
 	motor_set_vesc_value(VESC_LEFT, v * tak, MOTOR_CONTROL_DUTY);
 	motor_set_vesc_value(VESC_RIGHT, h * tak, MOTOR_CONTROL_DUTY);
 }
+#else
+static void ap_las_sparat(void) {}	// ingen vinkelgivare: ingen autopilotfart med duty
 #endif
 
 static void terminal_diff(int argc, const char **argv) {
@@ -941,6 +955,10 @@ static void terminal_diff(int argc, const char **argv) {
 					m_ap_tecken = x > 0.0f ? 1.0f : -1.0f;
 				} else if (strcmp(argv[1], "apfart") == 0 && x > 0.1f && x < 20.0f) {
 					m_ap_ms_per_duty = x;
+					m_ap_fart_sparad = conf_general_store_diff_apfart(x);	// 31.3: sitter kvar efter omstart
+					if (!m_ap_fart_sparad) {
+						commands_printf("Autopilot: kunde inte spara fartskalan i styrkortet (gäller till omstart).");
+					}
 				} else if (strcmp(argv[1], "api") == 0 && x >= 0.0f && x < 5.0f) {
 					m_ap_ki = x;
 				}
@@ -959,9 +977,10 @@ static void terminal_diff(int argc, const char **argv) {
 			(double)m_ramp_upp, (double)m_ramp_ned, (double)m_fart_ut_v, (double)m_fart_ut_h);
 #ifdef ANGLE_SENSOR
 	commands_printf("Autopilot: styr bakbenen med vinkelgivaren, tecken %+.0f (diff aptecken 1/-1), %s. "
-			"Fart med duty: %.2f m/s per duty (diff apfart X), I %.2f (diff api X), mätt fart %.2f m/s.",
+			"Fart med duty: %.2f m/s per duty (diff apfart X, %s), I %.2f (diff api X), mätt fart %.2f m/s.",
 			(double)m_ap_tecken, m_ap_kan_styra ? "kan styra" : "KAN INTE STYRA (står still)",
-			(double)m_ap_ms_per_duty, (double)m_ap_ki, (double)pos_get_speed());
+			(double)m_ap_ms_per_duty, m_ap_fart_sparad ? "sparad i styrkortet" : "standard, sparas när den sätts",
+			(double)m_ap_ki, (double)pos_get_speed());
 #endif
 }
 

@@ -33,6 +33,7 @@
 #define EEPROM_AUTOCENTRERING		2000
 #define EEPROM_DIFF_HJULBAS			2001	// mm (30.30, differentialen)
 #define EEPROM_DIFF_SPARVIDD		2002	// mm
+#define EEPROM_DIFF_APFART			2003	// mm/s per duty (31.3, autopilotens fartskala)
 
 // Global variables
 MAIN_CONFIG main_config;
@@ -72,6 +73,7 @@ void conf_general_init(void) {
 	VirtAddVarTab[sizeof(MAIN_CONFIG) / 2] = EEPROM_AUTOCENTRERING;
 	VirtAddVarTab[sizeof(MAIN_CONFIG) / 2 + 1] = EEPROM_DIFF_HJULBAS;
 	VirtAddVarTab[sizeof(MAIN_CONFIG) / 2 + 2] = EEPROM_DIFF_SPARVIDD;
+	VirtAddVarTab[sizeof(MAIN_CONFIG) / 2 + 3] = EEPROM_DIFF_APFART;
 
 	FLASH_Unlock();
 	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
@@ -134,6 +136,33 @@ bool conf_general_store_diff_matt(float hjulbas, float sparvidd) {
 	utils_sys_lock_cnt();
 	bool ok = EE_WriteVariable(EEPROM_DIFF_HJULBAS, (uint16_t)(hjulbas * 1000.0f + 0.5f)) == FLASH_COMPLETE;
 	ok = EE_WriteVariable(EEPROM_DIFF_SPARVIDD, (uint16_t)(sparvidd * 1000.0f + 0.5f)) == FLASH_COMPLETE && ok;
+	utils_sys_unlock_cnt();
+	return ok;
+}
+
+/**
+ * Autopilotens fartskala (m/s per duty), sparad i styrkortet med `diff apfart`. Olika per maskin:
+ * mk1 1,27, FMV 1 uppmätt 0,60 (2026-12-02: 2,04 km/h vid duty 0,95). Aldrig sparat eller skräp = false
+ * (firmwarens standardvärde gäller) och *ms_per_duty rörs inte.
+ */
+bool conf_general_diff_apfart(float *ms_per_duty) {
+	uint16_t v;
+	if (EE_ReadVariable(EEPROM_DIFF_APFART, &v) != 0 || v <= 100 || v >= 20000) {
+		return false;
+	}
+	*ms_per_duty = (float)v / 1000.0f;
+	return true;
+}
+
+/** Sparar fartskalan (mm/s per duty). Samma gränser som terminalen: över 0,1 och under 20 m/s per duty. */
+bool conf_general_store_diff_apfart(float ms_per_duty) {
+	if (!(ms_per_duty > 0.1f && ms_per_duty < 20.0f)) {	// fångar även NaN
+		return false;
+	}
+	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
+			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
+	utils_sys_lock_cnt();
+	bool ok = EE_WriteVariable(EEPROM_DIFF_APFART, (uint16_t)(ms_per_duty * 1000.0f + 0.5f)) == FLASH_COMPLETE;
 	utils_sys_unlock_cnt();
 	return ok;
 }

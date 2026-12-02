@@ -116,10 +116,15 @@ static float m_varm_a = 5.0f;		// laddström under varmladdningen
 static float m_stoppvarv = 800.0f;	// under detta i 1 s under laddning = tjuvstopp
 static float m_maxvarv = 4200.0f;	// GX200 är regulerad till ca 3600
 static float m_tak = 0.75f;			// drivningens duty-faktor medan elverket är igång. 31.2: 0,75 (förut 0,5), höjt när laddströmmen sänktes till 30 A
-static float m_full_v = 53.6f;		// stoppa laddningen över denna spänning (0 = av); 4 × 12 V LiFePO4 i serie: 13,4 V/batteri ≈ 80 %
-// Laddströmmen trappas ned linjärt de sista V före `full`. 30.32: 1,0 V (förut 0,6) och
-// ändringstakten ovan: med 0,6 V blev slingförstärkningen 35/0,6 · 0,065 ≈ 4.
-static float m_trappa_v = 1.0f;
+// 31.3: 54,2 V (förut 53,6). Laddproven 1/12 och 2/12 på FMV 1: under 30 A laddning ligger batteriet på 53,6-53,7 V
+// redan vid ca 20-30 % (inre resistans + kablar), så med 53,6 V styrde nedtrappningen hela laddningen (30 A i 3 min,
+// sedan fallande mot 16-20 A). 54,2 V = 13,55 V/batteri, långt under batteriernas BMS-gräns 14,6 V och under
+// maxspanning 55 V; balansen var stabil hela provet. Höj inte vidare utan att följa balansen (Jonte 2/12).
+static float m_full_v = 54.2f;		// stoppa laddningen över denna spänning (0 = av); 4 × 12 V LiFePO4 i serie
+// Laddströmmen trappas ned linjärt de sista V före `full`. 30.32 satte 1,0 V (förut 0,6) eftersom nedtrappningen
+// pendlade mot batteriets inre resistans; sedan 30.32 dämpar ändringstakten ovan det (host_test/generator TEST 20
+// provar både 1,0 och 0,6 V). 31.3: åter 0,6 V, annars börjar nedtrappningen redan där batteriet ligger under laddning.
+static float m_trappa_v = 0.6f;
 static float m_maxspanning_v = 55.0f;	// över detta: släpp bromsen direkt och fel (batteriet bortkopplat?)
 static float m_vin_forra = 0.0f;		// för spänningshoppet
 static float m_start_v = 49.5f;		// automatiken: starta under denna spänning (0 = av); 4 × 12 V LiFePO4 ≈ 20 %
