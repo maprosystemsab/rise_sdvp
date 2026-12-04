@@ -881,6 +881,25 @@ static void ap_las_sparat(void) {
 static float m_ap_i = 0.0f;
 static systime_t m_ap_t = 0;
 
+/*
+ * 31.4: autopilotens duty till drivmotorerna när sidorna inte är inställda (ingen aktivitet 20/21).
+ * Drivmotorerna tas ur inställningarna: varje VESC med aktivitet 10 får samma duty (vilken som är
+ * vänster och höger vet vi inte utan 20/21, så differentialen är av). Ger antalet motorer.
+ * Förut gick dutyn alltid till de inbyggda numren VESC_LEFT/VESC_RIGHT (28/36): på FMV 1 (125/94)
+ * styrde autopiloten men hjulen stod still (3/12-2026).
+ */
+static int ap_duty_till_drivmotorer(float duty) {
+	int n = 0;
+	for (int i = 0; i < main_config.vehicle.actuators && i < 4; i++) {
+		ACTUATOR *a = &main_config.vehicle.actuator[i];
+		if (a->type == AT_VESCMOTOR && a->activity == ACT_NR_FART) {
+			motor_set_vesc_value(a->motorid, duty, MOTOR_CONTROL_DUTY);
+			n++;
+		}
+	}
+	return n;
+}
+
 static void ap_fart(float speed) {
 	float dt = tid_s_sedan(m_ap_t);
 	m_ap_t = chVTGetSystemTimeX();
@@ -901,6 +920,10 @@ static void ap_fart(float speed) {
 		skicka_fart(duty);
 		return;
 	}
+	if (ap_duty_till_drivmotorer(duty * generator_effekt_faktor()) > 0) {
+		return;	// 31.4: maskinens egna drivmotorer (aktivitet 10)
+	}
+	// Kort helt utan inställda drivmotorer: de inbyggda numren, som förut.
 	float v = duty, h = duty;
 	if (m_diff_pa && styrpos_vinkel_giltig()) {
 		float inre = duty * diff_innerandel(frontangle);
@@ -1070,8 +1093,8 @@ void motor_nodstopp(void) {
 		}
 	}
 #if defined(ANGLE_SENSOR) && defined(VESC_LEFT) && defined(VESC_RIGHT)
-	if (!sidor_konfigurerade()) {
-		// Autopiloten kör då VESC_LEFT/RIGHT direkt (ap_fart)
+	if (!sidor_konfigurerade() && ap_duty_till_drivmotorer(0.0f) == 0) {
+		// Inga inställda drivmotorer: autopiloten kör då VESC_LEFT/RIGHT direkt (ap_fart)
 		motor_set_vesc_value(VESC_LEFT, 0.0f, MOTOR_CONTROL_DUTY);
 		motor_set_vesc_value(VESC_RIGHT, 0.0f, MOTOR_CONTROL_DUTY);
 	}
@@ -1090,6 +1113,9 @@ void motor_ap_stoppad(void) {
 	m_ap_i = 0.0f;
 	if (sidor_konfigurerade()) {
 		skicka_fart(0.0f);
+	}
+	else if (ap_duty_till_drivmotorer(0.0f) > 0) {
+		// 31.4: maskinens egna drivmotorer (aktivitet 10) nollade
 	}
 #if defined(VESC_LEFT) && defined(VESC_RIGHT)
 	else {
