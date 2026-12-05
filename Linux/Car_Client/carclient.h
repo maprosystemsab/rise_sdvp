@@ -132,6 +132,9 @@ public slots:
 
     // Nödstopp: NC-brytare på GPIO<gpio> (se nodstopp.h). Av om den inte anropas.
     void enableNodstopp(int gpio);
+    // Körkommandon över UDP (riskanalysen F11, åtgärd A5): av som standard. UDP räknas inte
+    // som "ansluten", så en andra styrkälla kunde köra samtidigt som den anslutna föraren.
+    void setUdpStyrning(bool pa) { mUdpStyrning = pa; }
 
 
 private slots:
@@ -182,6 +185,9 @@ private:
     // stoppkommando från föraren) eller "fel" (pinnen går inte att läsa = nödstopp).
     enum NodstoppLage { NS_AV, NS_OK, NS_INTRYCKT, NS_SPARRAD, NS_FEL };
     NodstoppGpio *mNodstopp = nullptr;
+    bool mUdpStyrning = false;
+    // Stoppad från stoppkanalen (en dator som inte styr tryckte STOPP), väntar på ÅTERSTÄLL.
+    bool mAnnanStoppat = false;
     QTimer *mNodstoppTimer = nullptr;
     NodstoppLage mNsLage = NS_AV;
     int mNsBrutenIRad = 0;
@@ -190,6 +196,7 @@ private:
     QElapsedTimer mNsApSkickat;     // senaste "autopilot av" till kortet
     QElapsedTimer mNsFilSkriven;
     bool nodstoppSparrar(const QByteArray &data);
+    bool annanStoppSparrar(const QByteArray &data);
     void nodstoppSattLage(NodstoppLage lage, const QString &text);
     void nodstoppSkrivFil();
     void nodstoppSkickaLage();

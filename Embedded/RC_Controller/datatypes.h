@@ -260,6 +260,8 @@ typedef enum {
     CMD_SET_EXT_YAW = 146,      // MP101: kurs från två antenner [yaw f32*1e6][noggrannhet f32*1e6], grader i kortets yaw
     // 147 är UPPTAGET: gräsläget, [id][147][1] från RControlStation varje sekund, tas
     // emot av Car_Client (skrivs till /tmp/lidar_gras_rcs för lidarenheten), når inte kortet.
+    // 148 är UPPTAGET: Car_Clients stoppkanal (2026-12-05), [id][148][1] till en klient som
+    // bara får stoppa eftersom en annan dator styr (nodstopp_regel.h). Når inte kortet.
     CMD_GET_VINKEL = 150,       // 30.12: vinkelgivaren (mV, grader, status) utan att nollställa säkerhetstiden
     CMD_GENERATOR = 152,        // 30.27: elverket [op u8: 0 status, 1 start, 2 stopp, 3 auto på, 4 auto av, 5 nödstopp, 6 hoppa över uppvärmningen (30.31)] -> status (generator.h)
     CMD_SET_AUTOCENTRERING = 151, // 30.18: [på u8] autocentrering på/av, sparas i styrkortet

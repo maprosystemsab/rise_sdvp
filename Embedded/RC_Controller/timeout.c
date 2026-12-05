@@ -37,13 +37,22 @@ static THD_FUNCTION(timeout_thread, arg);
 /**
  * Heartbeat i inställningarna (heartbeat_maxtime) är i sekunder, som i
  * RControlStation ("s"). Förut användes talet direkt som millisekunder, så
- * standardvärdet 3 gav 3 ms och stängde av autopiloten hela tiden. 0 = av.
+ * standardvärdet 3 gav 3 ms och stängde av autopiloten hela tiden.
+ *
+ * 31.5 (riskanalysen F3, åtgärd A4 2026-12-05): tiden hålls inom 0,5–3 s och vakten
+ * kan inte längre stängas av. 0 (förut "av"), negativt eller trasigt ger grundvärdet
+ * 1,0 s. Golvet är 0,5 s eftersom RControlStation och robotd skickar CMD_HEARTBEAT var
+ * 300:e ms. Inställningen sparas som den skrivits; det är tiden som används som begränsas.
  */
 systime_t timeout_heartbeat_ms(float seconds) {
-	if (!(seconds > 0.0)) {
-		return 0;
+	if (isnan(seconds) || seconds <= 0.0f) {
+		seconds = 1.0f;
+	} else if (seconds < 0.5f) {
+		seconds = 0.5f;
+	} else if (seconds > 3.0f) {
+		seconds = 3.0f;
 	}
-	return (systime_t)(seconds * 1000.0);
+	return (systime_t)(seconds * 1000.0f + 0.5f);
 }
 
 void timeout_init(void) {

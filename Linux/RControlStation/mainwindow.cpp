@@ -383,6 +383,8 @@ MainWindow::MainWindow(QWidget *parent) :
     mSupportedFirmwares.append(qMakePair(31, 1)); // ny huvudversion 31: som 30.33, heartbeat 1,0 s som grundvärde
     mSupportedFirmwares.append(qMakePair(31, 2)); // + elverket: laddström 30 A och körtak 0,75 som grundvärden
     mSupportedFirmwares.append(qMakePair(31, 3)); // + elverket: full 54,2 V och nedtrappning 0,6 V; autopilotens fartskala sparas i styrkortet
+    mSupportedFirmwares.append(qMakePair(31, 4)); // + autopilotens gas till maskinens egna drivmotorer (aktivitet 10)
+    mSupportedFirmwares.append(qMakePair(31, 5)); // + nödstoppsspärren släpps bara av ÅTERSTÄLL (76), heartbeat 0,5-3 s, IWDG
 
     ui->mapStreamNmeaFollowBox->setChecked(true);
 
@@ -6634,6 +6636,16 @@ void MainWindow::on_stopButton_clicked()
     for (int i = 0;i < mCars.size();i++) {
         mCars[i]->emergencyStop();
     }
+
+    // CMD_EMERGENCY_STOP (76) till alla: allt stannar direkt (firmware 30.33+: autopiloten av,
+    // vändningen avbruten, drivsidorna utan ramp). Det är också ÅTERSTÄLL efter ett nödstopp:
+    // sedan 2026-12-05 (riskanalysen F2, åtgärd A1) släpper Car_Client och firmwaren spärren
+    // bara på 76, inte längre på bromsen eller spaken i mitten. Äldre Car_Client/firmware
+    // släpper som förut och ignorerar respektive stoppar på 76.
+    QByteArray nod;
+    nod.append((char)255);
+    nod.append((char)76);
+    mPacketInterface->sendPacket(nod);
 
     mPacketInterface->setRcControlCurrentBrake(255, 40.0, 0.0);
     mPacketInterface->setRcControlCurrentBrake(255, 40.0, 0.0);

@@ -129,6 +129,29 @@ static void rovmcu_board_init(void) {
 }
 #endif
 
+/*
+ * Styrkortets egen vakthund (IWDG), 31.5 (riskanalysen F3, åtgärd A4 2026-12-05).
+ * Startas sist i uppstarten och matas i huvudloopen nedan var 10:e ms. Hänger kortet
+ * (en tråd som aldrig släpper processorn, ett dödläge) startar IWDG om det efter ca 4 s
+ * (LSI 32 kHz / 64, 2000 steg; LSI varierar 17–47 kHz, alltså 2,7–7,5 s). Efter omstarten
+ * står allt still: VESC:arna stannar när CAN-kommandona uteblir, och nödstoppet på DI1
+ * börjar spärrat. Tiden är vald så att en EEPROM-sparning (sektorradering, högst ca 1 s)
+ * aldrig räcker. openocd startar om kortet före flashning (`program ... reset`), och en
+ * omstart stänger av IWDG; när en felsökare stoppat processorn står vakthunden också still.
+ */
+static void vakthund_starta(void) {
+	DBGMCU->APB1FZ |= DBGMCU_APB1_FZ_DBG_IWDG_STOP;
+	IWDG->KR = 0x5555;	// lås upp PR och RLR
+	IWDG->PR = 4;		// /64
+	IWDG->RLR = 2000;
+	IWDG->KR = 0xAAAA;	// ladda räknaren
+	IWDG->KR = 0xCCCC;	// starta (går inte att stänga av utan omstart)
+}
+
+static inline void vakthund_mata(void) {
+	IWDG->KR = 0xAAAA;
+}
+
 int main(void) {
 	halInit();
 	chSysInit();
@@ -202,8 +225,11 @@ int main(void) {
 	pos_start_imu();
 #endif
 
+	vakthund_starta();
+
 	for(;;) {
 		chThdSleepMilliseconds(10);
+		vakthund_mata();
 		packet_timerfunc();
 #ifdef ANGLE_SENSOR
 		adconv_update_angle();

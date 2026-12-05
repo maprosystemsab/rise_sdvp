@@ -16,6 +16,7 @@
     */
 
 #include "carclient.h"
+#include "nodstopp_regel.h"
 #include <QFileInfo>
 #include <QDebug>
 #include <QDateTime>
@@ -169,6 +170,42 @@ CarClient::CarClient(QObject *parent) : QObject(parent)
     connect(mUblox, SIGNAL(rxRawx(ubx_rxm_rawx)), this, SLOT(rxRawx(ubx_rxm_rawx)));
     connect(mTcpServer->packet(), SIGNAL(packetReceived(QByteArray&)),
             this, SLOT(tcpRx(QByteArray&)));
+    // Stoppkanalen (A6): STOPP från en dator som inte styr går direkt till styrkortet, förbi
+    // spärren (det är ett stopp) men utan att släppa den.
+    // Stoppet verkar som ett utdraget nödstopp: körning spärras tills föraren återställer
+    // (76: ÅTERSTÄLL i RControlStation, AKTIVERA av i SentinAnt Lite), annars skulle förarens
+    // nästa kommando köra vidare direkt.
+    connect(mTcpServer, &TcpServerSimple::stoppFranAnnan, this, [this](QByteArray pkt, QString address) {
+        qWarning() << "STOPP (76) från" << address << "som inte styr: allt stoppas, föraren måste trycka ÅTERSTÄLL";
+        mPacketInterface->sendPacket(pkt);
+        QByteArray ap;
+        ap.append((char)255);
+        ap.append((char)59);    // CMD_AP_SET_ACTIVE: av
+        ap.append((char)0);
+        ap.append((char)0);
+        mPacketInterface->sendPacket(ap);
+        const bool forut = mAnnanStoppat;
+        mAnnanStoppat = true;
+        nodstoppSkickaLage();
+        if (!forut) {
+            QByteArray printf;
+            printf.append((char)(mCarId >= 0 ? mCarId : 0));
+            printf.append((char)CMD_PRINTF);
+            printf.append(QString("STOPP från %1 (en annan dator). Tryck ÅTERSTÄLL (SentinAnt Lite: AKTIVERA av) innan du kör igen.")
+                              .arg(address).toUtf8());
+            skickaTillKlienter(printf);
+        }
+    });
+    // Nödstoppets läge (143) varje sekund till föraren även utan knapp på GPIO (med knapp
+    // skickar nodstoppTick det), så att ett stopp från stoppkanalen syns och klienterna vet
+    // att läget är OK.
+    QTimer *lageTimer = new QTimer(this);
+    connect(lageTimer, &QTimer::timeout, this, [this]() {
+        if (!mNodstopp && mTcpServer->isClientConnected()) {
+            nodstoppSkickaLage();
+        }
+    });
+    lageTimer->start(1000);
     connect(mTcpServer, SIGNAL(connectionChanged(bool,QString)),
             this, SLOT(tcpConnectionChanged(bool,QString)));
     connect(mRtcmClient, SIGNAL(rtcmReceived(QByteArray,int,bool)),
@@ -626,6 +663,7 @@ quint8 CarClient::carId()
 void CarClient::setCarId(quint8 id)
 {
     mCarId = id;
+    mTcpServer->setBilId(id);
 }
 
 void CarClient::connectNtrip(QString server, QString stream, QString user, QString pass, int port)
@@ -1125,10 +1163,21 @@ void CarClient::readPendingDatagrams()
         if (grasPaket(datagram)) {
             continue;
         }
+        // Körkommandon över UDP bara med --udp-styrning (A5, 2026-12-05). Frågor, inställningar
+        // och stopp går igenom som förut.
+        if (!mUdpStyrning && nsBedom(datagram).korning) {
+            static QElapsedTimer senastLoggat;
+            if (!senastLoggat.isValid() || senastLoggat.elapsed() > 10000) {
+                qWarning() << "UDP: körkommando" << (datagram.size() >= 2 ? (quint8)datagram[1] : 0)
+                           << "från" << mHostAddress.toString() << "släpps inte (styr över TCP, eller starta Car_Client med --udp-styrning)";
+                senastLoggat.start();
+            }
+            continue;
+        }
         // Nödstoppsspärren bedöms på paketet som det kom (se tcpRx).
         const QByteArray original = datagram;
         hinderFilter(datagram);
-        if (nodstoppSparrar(original)) {
+        if (annanStoppSparrar(original) || nodstoppSparrar(original)) {
             continue;
         }
         mPacketInterface->sendPacket(datagram);
@@ -1156,6 +1205,7 @@ void CarClient::carPacketRx(quint8 id, CMD_PACKET cmd, const QByteArray &data)
 //        qDebug() << "In CarClient::carPacketRx. Car: " << id;
         if (mCarId == 255) {
             mCarId = id;
+            mTcpServer->setBilId(id);
         }
 
         if (QString::compare(mHostAddress.toString(), "0.0.0.0") != 0) {
@@ -1277,10 +1327,22 @@ void CarClient::tcpRx(QByteArray &data)
     // och får inte släppa spärren efter ett nödstopp.
     const QByteArray original = data;
     hinderFilter(data);
-    if (nodstoppSparrar(original)) {
+    if (annanStoppSparrar(original) || nodstoppSparrar(original)) {
         return;
     }
     mPacketInterface->sendPacket(data);
+}
+
+// Stoppkanalens stopp (A6): körning spärras tills föraren skickar ÅTERSTÄLL (76).
+bool CarClient::annanStoppSparrar(const QByteArray &data)
+{
+    const bool forut = mAnnanStoppat;
+    const bool sparras = nsAnnanStopp(mAnnanStoppat, data);
+    if (forut && !mAnnanStoppat) {
+        qWarning() << "Stoppet från stoppkanalen ÅTERSTÄLLT av föraren";
+        nodstoppSkickaLage();
+    }
+    return sparras;
 }
 
 void CarClient::tcpConnectionChanged(bool connected, QString address)
@@ -1555,9 +1617,10 @@ void CarClient::stopStr2Str() {
 //   - skickar Car_Client själv "fart = 0" (aktivitet 10) var 200 ms och "autopilot av"
 //     varje sekund till styrkortet, och från firmware 30.33 även CMD_EMERGENCY_STOP var
 //     200 ms (stoppar bandvagnsvändning och styrmotor direkt; äldre firmware ignorerar det).
-// När knappen dras ut förblir körningen spärrad tills föraren skickar ett stoppkommando:
-// spaken i neutralläge, Lås/AKTIVERA av (Robotstyrning) eller Stopp/Esc (RControlStation).
-// Roboten kan alltså aldrig börja köra av sig själv när knappen dras ut.
+// När knappen dras ut förblir körningen spärrad tills föraren återställer med
+// CMD_EMERGENCY_STOP (76): ÅTERSTÄLL i RControlStation eller AKTIVERA av i SentinAnt Lite
+// (sedan 2026-12-05, riskanalysen F2; förut släppte spaken i mitten). Roboten kan alltså
+// aldrig börja köra av sig själv när knappen dras ut.
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -1594,7 +1657,7 @@ void CarClient::enableNodstopp(int gpio)
     if (mNodstopp->open(gpio, fel)) {
         qWarning() << "Nödstopp: läser GPIO" << gpio << "(NC-brytare mot GND)";
         // Börja spärrat: körning släpps först efter ett stoppkommando från föraren.
-        nodstoppSattLage(NS_SPARRAD, "Nödstopp: Car_Client startad, väntar på stoppkommando innan körning tillåts");
+        nodstoppSattLage(NS_SPARRAD, "Nödstopp: Car_Client startad, tryck ÅTERSTÄLL (SentinAnt Lite: AKTIVERA av) innan körning tillåts");
     } else {
         nodstoppSattLage(NS_FEL, "Nödstopp: " + fel + " — all körning spärrad");
     }
@@ -1625,7 +1688,7 @@ void CarClient::nodstoppTick()
         }
         // Knappen ska ha varit ute i 0,5 s innan spärren kan släppas.
         if ((mNsLage == NS_INTRYCKT || mNsLage == NS_FEL) && mNsSlutenSedan.elapsed() > 500) {
-            nodstoppSattLage(NS_SPARRAD, "Nödstopp utdraget. Släpp spaken / tryck Lås eller Stopp innan du kör igen");
+            nodstoppSattLage(NS_SPARRAD, "Nödstopp utdraget. Tryck ÅTERSTÄLL (SentinAnt Lite: AKTIVERA av) innan du kör igen");
         }
     }
 
@@ -1678,6 +1741,9 @@ void CarClient::nodstoppSkickaLage()
     case NS_FEL: lage = 3; break;
     default: break;
     }
+    if (mAnnanStoppat && lage == 0) {
+        lage = 2;   // stoppad från stoppkanalen, väntar på ÅTERSTÄLL
+    }
 
     QByteArray pkt;
     pkt.append((char)(mCarId >= 0 ? mCarId : 0));
@@ -1692,64 +1758,31 @@ bool CarClient::nodstoppSparrar(const QByteArray &data)
         return false;
     }
 
-    const quint8 cmd = (quint8)data[1];
-    bool stopp = false;   // kommandot betyder "stå still" och får gå igenom
-    bool korning = false; // kommandot kan få roboten att röra sig
-
-    switch (cmd) {
-    case NS_CMD_AP_SET_ACTIVE:
-        stopp = data.size() >= 3 && data[2] == 0;
-        korning = !stopp;
-        break;
-    case NS_CMD_RC_CONTROL_ADV:
-        // Bara "fart = 0" släpps igenom. Styrning och övriga aktiviteter spärras.
-        stopp = data.size() >= 7 && (quint8)data[2] == NS_AKTIVITET_FART && nsInt32(data, 3) == 0;
-        korning = !stopp;
-        break;
-    case NS_CMD_RC_CONTROL:
-        // RControlStations Stopp skickar broms här. Spärras medan knappen är intryckt
-        // (kommandot styr även hjulen rakt), men räknas som stoppkommando efteråt.
-        stopp = data.size() >= 7 && ((quint8)data[2] == NS_RC_MODE_CURRENT_BRAKE || nsInt32(data, 3) == 0);
-        korning = true;
-        break;
-    case NS_CMD_EMERGENCY_STOP:
-        stopp = true;
-        break;
-    case NS_CMD_IO_BOARD_SET_PWM_DUTY:
-    case NS_CMD_IO_BOARD_SET_VALVE:
-    case NS_CMD_HYDRAULIC_MOVE:
-    case NS_CMD_SET_SERVO_DIRECT:
-    case NS_CMD_STATE_CONTROL_ENABLE:
-    case NS_CMD_STATE_CONTROL_TARGET:
-    case NS_CMD_TEST_SPIN_VESC:
-        korning = true;
-        break;
-    case NS_CMD_GENERATOR:
-        // Elverket: start och automatik spärras, status/stopp går igenom.
-        korning = data.size() >= 3 && ((quint8)data[2] == 1 || (quint8)data[2] == 3);
-        break;
-    case CMD_TERMINAL_CMD: {
-        // Samma sak skriven i terminalen: "gen start" / "gen auto pa".
-        const QString t = QString::fromLatin1(data.mid(2)).simplified().toLower();
-        korning = t.startsWith("gen start") || t.startsWith("gen auto pa");
-    } break;
-    default:
-        break;
+    // Reglerna i nodstopp_regel.cpp (provas i prov/). Sedan 2026-12-05 (riskanalysen F2,
+    // åtgärd A1) släpps spärren bara av ÅTERSTÄLL (CMD_EMERGENCY_STOP 76) när knappen är
+    // ute: ÅTERSTÄLL i RControlStation, AKTIVERA av i SentinAnt Lite. Fart 0 och spaken i
+    // mitten går igenom men släpper inte längre (de skickas hela tiden i vila).
+    NsSparrLage lage = NsSparrLage::Fel;
+    switch (mNsLage) {
+    case NS_INTRYCKT: lage = NsSparrLage::Intryckt; break;
+    case NS_SPARRAD: lage = NsSparrLage::Sparrad; break;
+    default: break;
     }
+    const NsUtfall u = nsSparr(lage, data);
 
-    if (mNsLage == NS_SPARRAD && stopp) {
-        nodstoppSattLage(NS_OK, "Nödstopp: spärren släppt, körning tillåten");
+    if (u.slapp) {
+        nodstoppSattLage(NS_OK, "Nödstopp: ÅTERSTÄLLT, körning tillåten");
         return false;
     }
 
-    if (korning) {
+    if (u.sparras) {
         static QElapsedTimer senastLoggat;
         if (!senastLoggat.isValid() || senastLoggat.elapsed() > 1000) {
-            qWarning() << "Nödstopp: spärrade kommando" << cmd;
+            qWarning() << "Nödstopp: spärrade kommando" << (quint8)data[1];
             senastLoggat.start();
         }
     }
-    return korning;
+    return u.sparras;
 }
 
 void CarClient::nodstoppSattLage(NodstoppLage lage, const QString &text)
