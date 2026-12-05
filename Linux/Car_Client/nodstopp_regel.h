@@ -5,10 +5,13 @@
     - stopp:    kommandot betyder "stå still" (fart 0, autopilot av, broms, 76, elverk stopp)
     - korning:  kommandot kan få roboten att röra sig (fart, styrning, hydraulik, autopilot på,
                 elverk start/automatik på)
-    - aterstall: CMD_EMERGENCY_STOP (76), ÅTERSTÄLL efter ett nödstopp. Sedan 2026-12-05
-                (riskanalysen F2, åtgärd A1) är det det ENDA som släpper spärren när knappen
-                är ute; förut släppte vilket stoppkommando som helst, och sådana skickas hela
-                tiden i vila (spaken i mitten), så det var ingen kvittens.
+    - aterstall: ÅTERSTÄLL efter ett nödstopp, CMD_EMERGENCY_STOP med flaggan 1 ([id][76][1]).
+                Sedan 2026-12-05 (riskanalysen F2, åtgärd A1) är det det ENDA som släpper
+                spärren när knappen är ute. Förut släppte vilket stoppkommando som helst, och
+                sådana skickas hela tiden i vila (spaken i mitten). Ett vanligt [id][76] släpper
+                inte heller: det skickas automatiskt (Car_Client medan knappen är intryckt,
+                SentinAnt, stoppkanalen). Bara föraren över TCP kan återställa: från UDP och
+                stoppklienter tas flaggan bort (nsUtanAterstall).
  */
 #ifndef NODSTOPP_REGEL_H
 #define NODSTOPP_REGEL_H
@@ -21,8 +24,13 @@ struct NsBedomning {
     bool aterstall = false;
 };
 
+const quint8 NS_ATERSTALL_FLAGGA = 1;
+
 // pkt = [id][kommando][data...] som det kom från klienten.
 NsBedomning nsBedom(const QByteArray &pkt);
+
+// Samma paket utan ÅTERSTÄLL-flaggan: [id][76][1] blir [id][76] (bara stopp), allt annat orört.
+QByteArray nsUtanAterstall(const QByteArray &pkt);
 
 enum class NsSparrLage { Ok, Intryckt, Sparrad, Fel };
 

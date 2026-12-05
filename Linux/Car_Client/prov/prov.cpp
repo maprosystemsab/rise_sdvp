@@ -49,7 +49,9 @@ int main(int argc, char **argv)
     prov("styrning 0 är körning (ingen stopp)", nsBedom(adv(11, 0)).korning && !nsBedom(adv(11, 0)).stopp);
     prov("autopilot av är stopp", nsBedom(pkt(59, QByteArray(2, 0))).stopp);
     prov("autopilot på är körning", nsBedom(pkt(59, QByteArray("\x01\x00", 2))).korning);
-    prov("76 är stopp och återställ", nsBedom(pkt(76)).stopp && nsBedom(pkt(76)).aterstall && !nsBedom(pkt(76)).korning);
+    prov("76 är stopp men inte återställ", nsBedom(pkt(76)).stopp && !nsBedom(pkt(76)).aterstall && !nsBedom(pkt(76)).korning);
+    prov("[76][1] är ÅTERSTÄLL", nsBedom(pkt(76, QByteArray(1, 1))).stopp && nsBedom(pkt(76, QByteArray(1, 1))).aterstall);
+    prov("[76][0] är inte ÅTERSTÄLL", !nsBedom(pkt(76, QByteArray(1, 0))).aterstall);
     prov("RCS broms är körning (styr hjulen) och stopp, inte återställ",
          nsBedom(pkt(121, QByteArray("\x03\x00\x00\x00\x00", 5))).korning && !nsBedom(pkt(121, QByteArray("\x03\x00\x00\x00\x00", 5))).aterstall);
     prov("hydraulik är körning", nsBedom(pkt(88, QByteArray(4, 0))).korning);
@@ -63,7 +65,8 @@ int main(int argc, char **argv)
 
     // Spärren (A1): körning spärras utom i OK; bara 76 släpper, och bara när knappen är ute.
     {
-        const QByteArray noll = adv(10, 0), gas = adv(10, 300000), nod = pkt(76), apAv = pkt(59, QByteArray(2, 0));
+        const QByteArray noll = adv(10, 0), gas = adv(10, 300000), nod = pkt(76, QByteArray(1, 1)), apAv = pkt(59, QByteArray(2, 0));
+        const QByteArray stopp76 = pkt(76);
         const QByteArray broms = pkt(121, QByteArray("\x03\x00\x00\x00\x00", 5));
         prov("OK: gas går igenom", !nsSparr(NsSparrLage::Ok, gas).sparras);
         prov("intryckt: gas spärras", nsSparr(NsSparrLage::Intryckt, gas).sparras);
@@ -74,7 +77,8 @@ int main(int argc, char **argv)
         prov("spärrad: autopilot av släpper inte", !nsSparr(NsSparrLage::Sparrad, apAv).slapp);
         prov("spärrad: RCS broms spärras och släpper inte", nsSparr(NsSparrLage::Sparrad, broms).sparras && !nsSparr(NsSparrLage::Sparrad, broms).slapp);
         prov("spärrad: gas spärras", nsSparr(NsSparrLage::Sparrad, gas).sparras);
-        prov("spärrad: 76 släpper och går igenom", nsSparr(NsSparrLage::Sparrad, nod).slapp && !nsSparr(NsSparrLage::Sparrad, nod).sparras);
+        prov("spärrad: vanligt 76 går igenom men släpper INTE", !nsSparr(NsSparrLage::Sparrad, stopp76).sparras && !nsSparr(NsSparrLage::Sparrad, stopp76).slapp);
+        prov("spärrad: ÅTERSTÄLL släpper och går igenom", nsSparr(NsSparrLage::Sparrad, nod).slapp && !nsSparr(NsSparrLage::Sparrad, nod).sparras);
     }
 
     // Stoppet från stoppkanalen (A6): körning spärras tills föraren skickar 76.
@@ -83,7 +87,8 @@ int main(int argc, char **argv)
         prov("stoppad: gas spärras", nsAnnanStopp(stoppad, adv(10, 300000)) && stoppad);
         prov("stoppad: fart 0 går igenom och släpper inte", !nsAnnanStopp(stoppad, adv(10, 0)) && stoppad);
         prov("stoppad: autopilot på spärras", nsAnnanStopp(stoppad, pkt(59, QByteArray("\x01\x00", 2))) && stoppad);
-        prov("stoppad: förarens 76 släpper och går igenom", !nsAnnanStopp(stoppad, pkt(76)) && !stoppad);
+        prov("stoppad: vanligt 76 släpper inte", !nsAnnanStopp(stoppad, pkt(76)) && stoppad);
+        prov("stoppad: förarens ÅTERSTÄLL släpper och går igenom", !nsAnnanStopp(stoppad, pkt(76, QByteArray(1, 1))) && !stoppad);
         prov("inte stoppad: gas går igenom", !nsAnnanStopp(stoppad, adv(10, 300000)));
     }
 
@@ -128,9 +133,9 @@ int main(int argc, char **argv)
         avkodare.sendPacket(pkt(59, QByteArray("\x01\x00", 2)));
         vanta(200);
         prov("körning från stoppklienten går inte fram", stopp.isEmpty() && franForare.isEmpty());
-        avkodare.sendPacket(pkt(76));
+        avkodare.sendPacket(pkt(76, QByteArray(1, 1)));
         vanta(200);
-        prov("STOPP (76) från stoppklienten går fram", stopp.size() == 1 && stopp[0] == pkt(76));
+        prov("STOPP från stoppklienten går fram, utan återställningsflaggan", stopp.size() == 1 && stopp[0] == pkt(76));
         prov("och inte som förarens kommando", franForare.isEmpty());
 
         forare.disconnectFromHost();

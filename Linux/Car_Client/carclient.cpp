@@ -1163,6 +1163,8 @@ void CarClient::readPendingDatagrams()
         if (grasPaket(datagram)) {
             continue;
         }
+        // UDP räknas inte som ansluten förare: ÅTERSTÄLL härifrån blir ett vanligt stopp.
+        datagram = nsUtanAterstall(datagram);
         // Körkommandon över UDP bara med --udp-styrning (A5, 2026-12-05). Frågor, inställningar
         // och stopp går igenom som förut.
         if (!mUdpStyrning && nsBedom(datagram).korning) {

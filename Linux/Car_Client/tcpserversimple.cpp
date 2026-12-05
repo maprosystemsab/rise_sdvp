@@ -254,8 +254,8 @@ void TcpServerSimple::dropSocket(QTcpSocket *socket)
 // Car_Client tar en förare åt gången. En anslutning från en annan dator medan någon styr
 // avvisades förut helt, och den datorn kunde då inte heller stoppa roboten. Nu hålls den
 // öppen som stoppklient (högst fyra): allt den skickar kastas utom CMD_EMERGENCY_STOP (76),
-// som går till styrkortet (allt stannar direkt). Stoppklientens 76 släpper inte Car_Clients
-// nödstoppsspärr; det gör bara förarens ÅTERSTÄLL. Stoppklienten får [id][148][1] och en
+// som går till styrkortet utan ÅTERSTÄLL-flaggan (allt stannar direkt). Stoppklienten kan
+// alltså aldrig släppa en spärr; det gör bara förarens ÅTERSTÄLL ([id][76][1]). Stoppklienten får [id][148][1] och en
 // textrad direkt och var 5:e sekund, så att programmet där kan visa att bara STOPP går fram
 // (SentinAnt Lite visar en STOPP-knapp; RControlStation visar texten i terminalen, och dess
 // STOPP-knapp skickar 76).
@@ -275,8 +275,10 @@ void TcpServerSimple::laggTillStoppklient(QTcpSocket *socket)
         avkodare->processData(socket->readAll());
     });
     connect(avkodare, &Packet::packetReceived, this, [this, addr](QByteArray &pkt) {
-        if (nsBedom(pkt).aterstall) {
-            emit stoppFranAnnan(pkt, addr);
+        // Bara stopp härifrån: ÅTERSTÄLL-flaggan tas bort, så att en dator som inte styr
+        // aldrig kan släppa en spärr (varken Car_Clients eller firmwarens).
+        if (nsBedom(pkt).stopp && pkt.size() >= 2 && (quint8)pkt[1] == 76) {
+            emit stoppFranAnnan(nsUtanAterstall(pkt), addr);
         }
     });
     connect(avkodare, &Packet::dataToSend, socket, [socket](QByteArray &d) {

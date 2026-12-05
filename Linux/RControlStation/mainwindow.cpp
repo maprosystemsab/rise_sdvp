@@ -6638,14 +6638,23 @@ void MainWindow::on_stopButton_clicked()
     }
 
     // CMD_EMERGENCY_STOP (76) till alla: allt stannar direkt (firmware 30.33+: autopiloten av,
-    // vändningen avbruten, drivsidorna utan ramp). Det är också ÅTERSTÄLL efter ett nödstopp:
-    // sedan 2026-12-05 (riskanalysen F2, åtgärd A1) släpper Car_Client och firmwaren spärren
-    // bara på 76, inte längre på bromsen eller spaken i mitten. Äldre Car_Client/firmware
-    // släpper som förut och ignorerar respektive stoppar på 76.
+    // vändningen avbruten, drivsidorna utan ramp). Ett vanligt [id][76] släpper ingen spärr.
     QByteArray nod;
     nod.append((char)255);
     nod.append((char)76);
     mPacketInterface->sendPacket(nod);
+
+    // ÅTERSTÄLL efter ett nödstopp (sedan 2026-12-05, riskanalysen F2, åtgärd A1): bara när
+    // knappen visar ÅTERSTÄLL och nödstoppet är utdraget (läge 2), och bara till den valda
+    // bilen: [id][76][1]. Car_Client och firmware 31.5 släpper spärren bara på det, inte
+    // längre på bromsen eller spaken i mitten. Äldre Car_Client/firmware släpper som förut.
+    if (mNodstoppLage == 2 && mVehicle) {
+        QByteArray aterstall;
+        aterstall.append((char)mVehicle->carId());
+        aterstall.append((char)76);
+        aterstall.append((char)1);
+        mPacketInterface->sendPacket(aterstall);
+    }
 
     mPacketInterface->setRcControlCurrentBrake(255, 40.0, 0.0);
     mPacketInterface->setRcControlCurrentBrake(255, 40.0, 0.0);

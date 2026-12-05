@@ -49,8 +49,9 @@ NsBedomning nsBedom(const QByteArray &pkt)
         b.korning = true;
         break;
     case C_EMERGENCY_STOP:
+        // [id][76] stoppar bara (skickas också automatiskt); [id][76][1] är ÅTERSTÄLL.
         b.stopp = true;
-        b.aterstall = true;
+        b.aterstall = pkt.size() >= 3 && (quint8)pkt[2] == NS_ATERSTALL_FLAGGA;
         break;
     case C_IO_BOARD_SET_PWM_DUTY:
     case C_IO_BOARD_SET_VALVE:
@@ -100,4 +101,12 @@ bool nsAnnanStopp(bool &stoppad, const QByteArray &pkt)
         return false;
     }
     return b.korning;
+}
+
+QByteArray nsUtanAterstall(const QByteArray &pkt)
+{
+    if (pkt.size() >= 3 && (quint8)pkt[1] == C_EMERGENCY_STOP) {
+        return pkt.left(2);
+    }
+    return pkt;
 }

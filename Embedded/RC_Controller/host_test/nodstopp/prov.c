@@ -5,6 +5,7 @@
 
 typedef enum { NS_OK = 0, NS_INTRYCKT = 1, NS_SPARRAD = 2 } NS_LAGE;
 #define NS_AKTIVITET_FART 10
+#define NS_ATERSTALL_FLAGGA 1
 enum { RC_MODE_CURRENT = 0, RC_MODE_DUTY, RC_MODE_PID, RC_MODE_CURRENT_BRAKE };
 enum {
 	CMD_AP_SET_ACTIVE = 59, CMD_EMERGENCY_STOP = 76, CMD_IO_BOARD_SET_PWM_DUTY = 86,
@@ -37,6 +38,7 @@ static bool rc(int mode, int32_t v) {
 }
 static bool ap(int pa) { unsigned char d[2] = { (unsigned char)pa, 0 }; return nodstopp_di_sparrar(CMD_AP_SET_ACTIVE, d, 2); }
 static bool nod(void) { return nodstopp_di_sparrar(CMD_EMERGENCY_STOP, 0, 0); }
+static bool aterstall(void) { unsigned char d[1] = { 1 }; return nodstopp_di_sparrar(CMD_EMERGENCY_STOP, d, 1); }
 
 int main(void) {
 	// OK: inget spärras.
@@ -52,6 +54,7 @@ int main(void) {
 	PROV("intryckt: autopilot av går igenom", !ap(0));
 	PROV("intryckt: 76 går igenom", !nod());
 	PROV("intryckt: 76 släpper inte medan knappen är intryckt", m_lage == NS_INTRYCKT);
+	PROV("intryckt: ÅTERSTÄLL [76][1] släpper inte heller", !aterstall() && m_lage == NS_INTRYCKT);
 
 	// Spärrad (knappen ute): stoppkommandon går igenom men släpper INTE spärren (A1).
 	m_lage = NS_SPARRAD;
@@ -64,9 +67,13 @@ int main(void) {
 	PROV("spärrad: fart spärras fortfarande", adv(10, 300000));
 	PROV("spärrad: autopilot på spärras fortfarande", ap(1));
 
-	// ÅTERSTÄLL (76): spärren släpps, kommandot självt går igenom (stoppar allt), och sedan går körning.
+	// Ett vanligt stopp (76 utan flagga) skickas också automatiskt (Car_Client, SentinAnt,
+	// stoppkanalen) och får aldrig släppa spärren (säkerhetsgranskningen 2026-12-05).
 	PROV("spärrad: 76 går igenom", !nod());
-	PROV("spärrad: 76 släpper spärren", m_lage == NS_OK);
+	PROV("spärrad: 76 utan flagga släpper INTE", m_lage == NS_SPARRAD);
+	// ÅTERSTÄLL [76][1]: spärren släpps, kommandot självt går igenom (stoppar allt), sedan går körning.
+	PROV("spärrad: ÅTERSTÄLL går igenom", !aterstall());
+	PROV("spärrad: ÅTERSTÄLL släpper spärren", m_lage == NS_OK);
 	PROV("efter ÅTERSTÄLL: körning går igenom", !adv(10, 300000));
 
 	printf(fel ? "\n%d FEL\n" : "\nAlla prov OK\n", fel);

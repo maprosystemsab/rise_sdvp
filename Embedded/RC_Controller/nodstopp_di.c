@@ -14,10 +14,11 @@
 	- två höga läsningar i rad (40 ms) stoppar: autopiloten av, fart 0, hydraulik stopp,
 	  och körkommandon släpps inte igenom;
 	- utdragen knapp (låg i 0,5 s) ger "spärrad": körningen släpps först när föraren
-	  återställer med CMD_EMERGENCY_STOP (76): ÅTERSTÄLL i RControlStation, eller AKTIVERA
-	  av i SentinAnt Lite/SentinAnt. Sedan 31.5 (riskanalysen F2, åtgärd A1 2026-12-05)
-	  släpper andra stoppkommandon (fart 0, spaken i mitten, autopilot av) INTE spärren:
-	  de skickas hela tiden i vila och var därför ingen kvittens;
+	  återställer med ÅTERSTÄLL, CMD_EMERGENCY_STOP med flaggan 1 ([id][76][1]): knappen
+	  ÅTERSTÄLL i RControlStation, AKTIVERA av i SentinAnt Lite/SentinAnt. Sedan 31.5
+	  (riskanalysen F2, åtgärd A1 2026-12-05) släpper inget annat spärren: inte fart 0,
+	  spaken i mitten eller autopilot av (skickas hela tiden i vila), och inte ett vanligt
+	  [id][76] (skickas automatiskt av Car_Client, SentinAnt och stoppkanalen);
 	- läget skickas som [id][143][läge] varje sekund och vid ändring (0 ok, 1 intryckt,
 	  2 spärrad), samma paket som Car_Client, så RControlStation visar det.
  */
@@ -48,6 +49,7 @@
 #define NS_DI1_PIN			0
 #define NS_CMD_STATUS		143		// samma som Car_Clients nödstoppsstatus
 #define NS_AKTIVITET_FART	10
+#define NS_ATERSTALL_FLAGGA	1		// [id][76][1] = ÅTERSTÄLL, [id][76] = bara stopp
 #define NS_PERIOD_MS		20
 #define NS_UTDRAGEN_MS		500
 
@@ -154,7 +156,7 @@ bool nodstopp_di_sparrar(uint8_t packet_id, const unsigned char *data, unsigned 
 		korning = true;
 		break;
 	case CMD_EMERGENCY_STOP:
-		// ÅTERSTÄLL: släpper spärren nedan (och stoppar allt, commands.c).
+		// Stoppar allt (commands.c). Med flaggan 1 är det ÅTERSTÄLL, som släpper spärren nedan.
 		stopp = true;
 		break;
 	case CMD_IO_BOARD_SET_PWM_DUTY:
@@ -176,9 +178,9 @@ bool nodstopp_di_sparrar(uint8_t packet_id, const unsigned char *data, unsigned 
 
 	(void)stopp;	// stoppkommandon går igenom (korning är falskt för dem) men släpper inget
 
-	// Bara en uttrycklig återställning släpper spärren (A1): 76 skickas av ÅTERSTÄLL i
-	// RControlStation och av SentinAnt Lite/SentinAnt när föraren slår av AKTIVERA.
-	if (m_lage == NS_SPARRAD && packet_id == CMD_EMERGENCY_STOP) {
+	// Bara en uttrycklig återställning släpper spärren (A1): [id][76][1] skickas av ÅTERSTÄLL
+	// i RControlStation och av SentinAnt Lite/SentinAnt när föraren slår av AKTIVERA.
+	if (m_lage == NS_SPARRAD && packet_id == CMD_EMERGENCY_STOP && len >= 1 && data[0] == NS_ATERSTALL_FLAGGA) {
 		satt_lage(NS_OK, "Nödstopp: ÅTERSTÄLLT, körning tillåten");
 		return false;
 	}
