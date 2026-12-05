@@ -1202,6 +1202,18 @@ void CarClient::carPacketRx(quint8 id, CMD_PACKET cmd, const QByteArray &data)
     if ((quint8)cmd == 144 && data.size() >= 3) {
         lageknappMottagen((quint8)data[2]);
     }
+    // Firmwarens nödstopp på DI1 (MP101): läget slås ihop med Car_Clients eget i
+    // nodstoppSkickaLage och skickas som ETT 143 (granskningen 2026-12-05: två 143 omväxlande
+    // fick RCS knapp att växla STOPP/ÅTERSTÄLL). Firmwarens eget 143 skickas inte vidare.
+    if ((quint8)cmd == 143 && data.size() >= 3) {
+        const int forut = mKortetsNsTid.isValid() && mKortetsNsTid.elapsed() < 3000 ? mKortetsNs : 255;
+        mKortetsNs = (quint8)data[2];
+        mKortetsNsTid.start();
+        if (forut != mKortetsNs) {
+            nodstoppSkickaLage();
+        }
+        return;
+    }
 
     if (id != 254) {
 //        qDebug() << "In CarClient::carPacketRx. Car: " << id;
@@ -1745,6 +1757,10 @@ void CarClient::nodstoppSkickaLage()
     }
     if (mAnnanStoppat && lage == 0) {
         lage = 2;   // stoppad från stoppkanalen, väntar på ÅTERSTÄLL
+    }
+    // Firmwarens nödstopp (DI1), om kortet skickat sitt läge de senaste 3 s.
+    if (mKortetsNsTid.isValid() && mKortetsNsTid.elapsed() < 3000) {
+        lage = nsVarstLage(lage, mKortetsNs);
     }
 
     QByteArray pkt;

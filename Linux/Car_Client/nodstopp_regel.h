@@ -47,6 +47,10 @@ NsUtfall nsSparr(NsSparrLage lage, const QByteArray &pkt);
 // nollställer `stoppad`. Returnerar om kommandot spärras.
 bool nsAnnanStopp(bool &stoppad, const QByteArray &pkt);
 
+// Det värsta av två nödstoppslägen i paket 143 (0 ok, 1 intryckt, 2 spärrad, 3 fel; okänt =
+// fel). Car_Client skickar ETT 143 till klienterna: sitt eget läge ihop med firmwarens (DI1).
+quint8 nsVarstLage(quint8 a, quint8 b);
+
 // Kommandot som Car_Client skickar till en klient som bara får stoppa (en annan dator styr):
 // [id][148][1]. Se TcpServerSimple (riskanalysen F10, åtgärd A6).
 const quint8 NS_CMD_STOPPKANAL = 148;

@@ -110,3 +110,17 @@ QByteArray nsUtanAterstall(const QByteArray &pkt)
     }
     return pkt;
 }
+
+quint8 nsVarstLage(quint8 a, quint8 b)
+{
+    auto allvar = [](quint8 l) {
+        switch (l) {
+        case 0: return 0;
+        case 2: return 1;
+        case 1: return 2;
+        default: return 3;
+        }
+    };
+    auto lage = [](int allv) -> quint8 { return allv == 0 ? 0 : allv == 1 ? 2 : allv == 2 ? 1 : 3; };
+    return lage(qMax(allvar(a), allvar(b)));
+}

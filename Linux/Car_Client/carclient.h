@@ -188,6 +188,9 @@ private:
     bool mUdpStyrning = false;
     // Stoppad från stoppkanalen (en dator som inte styr tryckte STOPP), väntar på ÅTERSTÄLL.
     bool mAnnanStoppat = false;
+    // Firmwarens senaste nödstoppsläge (paket 143 från kortet, DI1) och när det kom.
+    quint8 mKortetsNs = 0;
+    QElapsedTimer mKortetsNsTid;
     QTimer *mNodstoppTimer = nullptr;
     NodstoppLage mNsLage = NS_AV;
     int mNsBrutenIRad = 0;

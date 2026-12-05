@@ -81,6 +81,15 @@ int main(int argc, char **argv)
         prov("spärrad: ÅTERSTÄLL släpper och går igenom", nsSparr(NsSparrLage::Sparrad, nod).slapp && !nsSparr(NsSparrLage::Sparrad, nod).sparras);
     }
 
+    // Ett 143 till klienterna: Car_Clients eget läge och firmwarens (DI1) slås ihop, det
+    // värsta gäller (fel > intryckt > spärrad > ok). Granskningen: två 143 omväxlande fick
+    // RCS knapp att växla STOPP/ÅTERSTÄLL.
+    prov("värst: ok + spärrad = spärrad", nsVarstLage(0, 2) == 2 && nsVarstLage(2, 0) == 2);
+    prov("värst: spärrad + intryckt = intryckt", nsVarstLage(2, 1) == 1 && nsVarstLage(1, 2) == 1);
+    prov("värst: fel slår allt", nsVarstLage(1, 3) == 3 && nsVarstLage(3, 0) == 3);
+    prov("värst: ok + ok = ok", nsVarstLage(0, 0) == 0);
+    prov("värst: okänt räknas som fel", nsVarstLage(0, 9) == 3);
+
     // Stoppet från stoppkanalen (A6): körning spärras tills föraren skickar 76.
     {
         bool stoppad = true;

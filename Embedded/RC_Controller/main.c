@@ -141,11 +141,17 @@ static void rovmcu_board_init(void) {
  */
 static void vakthund_starta(void) {
 	DBGMCU->APB1FZ |= DBGMCU_APB1_FZ_DBG_IWDG_STOP;
+	// Ordningen enligt referensmanualen: starta först (då startar LSI), lås sedan upp och
+	// skriv PR/RLR, vänta tills de tagit (SR = 0), ladda om. Under väntan gäller grundvärdena
+	// (ca 0,5 s), så väntan är begränsad och räknaren laddas om även om den tar slut.
+	IWDG->KR = 0xCCCC;	// starta (går inte att stänga av utan omstart)
 	IWDG->KR = 0x5555;	// lås upp PR och RLR
 	IWDG->PR = 4;		// /64
 	IWDG->RLR = 2000;
-	IWDG->KR = 0xAAAA;	// ladda räknaren
-	IWDG->KR = 0xCCCC;	// starta (går inte att stänga av utan omstart)
+	for (int i = 0; i < 100000 && IWDG->SR != 0; i++) {
+		IWDG->KR = 0xAAAA;	// håll grundperioden vid liv medan värdena tar
+	}
+	IWDG->KR = 0xAAAA;	// ladda räknaren med de nya värdena
 }
 
 static inline void vakthund_mata(void) {

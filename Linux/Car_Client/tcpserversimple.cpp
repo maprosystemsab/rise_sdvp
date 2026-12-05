@@ -20,6 +20,7 @@
 #include <QDebug>
 #include <QLocalSocket>
 #include <QElapsedTimer>
+#include <memory>
 
 #ifdef Q_OS_LINUX
 #include <sys/socket.h>
@@ -59,7 +60,8 @@ TcpServerSimple::TcpServerSimple(QObject *parent) : QObject(parent)
     // Stoppkanalen: påminn klienterna som bara får stoppa var 5:e sekund.
     mStoppPaminnelse = new QTimer(this);
     connect(mStoppPaminnelse, &QTimer::timeout, this, [this]() {
-        for (QTcpSocket *s : mStoppklienter) {
+        const QList<QTcpSocket*> alla = mStoppklienter;   // kan ändras under loopen
+        for (QTcpSocket *s : alla) {
             paminnStoppklient(s);
         }
     });
@@ -274,10 +276,14 @@ void TcpServerSimple::laggTillStoppklient(QTcpSocket *socket)
     connect(socket, &QTcpSocket::readyRead, avkodare, [socket, avkodare]() {
         avkodare->processData(socket->readAll());
     });
-    connect(avkodare, &Packet::packetReceived, this, [this, addr](QByteArray &pkt) {
+    auto senast = std::make_shared<QElapsedTimer>();
+    connect(avkodare, &Packet::packetReceived, this, [this, addr, senast](QByteArray &pkt) {
         // Bara stopp härifrån: ÅTERSTÄLL-flaggan tas bort, så att en dator som inte styr
-        // aldrig kan släppa en spärr (varken Car_Clients eller firmwarens).
-        if (nsBedom(pkt).stopp && pkt.size() >= 2 && (quint8)pkt[1] == 76) {
+        // aldrig kan släppa en spärr (varken Car_Clients eller firmwarens). Högst ett stopp
+        // var 200:e ms, så att en klient inte kan fylla seriellänken till kortet.
+        if (nsBedom(pkt).stopp && pkt.size() >= 2 && (quint8)pkt[1] == 76
+                && (!senast->isValid() || senast->elapsed() >= 200)) {
+            senast->start();
             emit stoppFranAnnan(nsUtanAterstall(pkt), addr);
         }
     });
