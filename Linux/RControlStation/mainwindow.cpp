@@ -385,6 +385,7 @@ MainWindow::MainWindow(QWidget *parent) :
     mSupportedFirmwares.append(qMakePair(31, 3)); // + elverket: full 54,2 V och nedtrappning 0,6 V; autopilotens fartskala sparas i styrkortet
     mSupportedFirmwares.append(qMakePair(31, 4)); // + autopilotens gas till maskinens egna drivmotorer (aktivitet 10)
     mSupportedFirmwares.append(qMakePair(31, 5)); // + nödstoppsspärren släpps bara av ÅTERSTÄLL (76), heartbeat 0,5-3 s, IWDG
+    mSupportedFirmwares.append(qMakePair(31, 6)); // + elverket: första startförsöket vevar längre (vevtid1 6 s)
 
     ui->mapStreamNmeaFollowBox->setChecked(true);
 

@@ -85,7 +85,10 @@ static float m_polpar = 4.0f;		// Goldenmotorns polpar: ERPM / polpar = varv/min
 static float m_riktning = 1.0f;		// vevriktning, byt med `gen riktning -1`
 static float m_vev_a = 80.0f;		// vevström (A); 50 A orkade inte över kompressionen (prov 18/11)
 static float m_vev_ramp_s = 0.3f;	// upp till vevströmmen
-static float m_vev_tid_s = 3.0f;	// längsta vevning per försök
+static float m_vev_tid_s = 3.0f;	// längsta vevning per försök (försök 2 och framåt)
+// 31.6: första försöket vevar längre: en kall Honda utan choke behöver dra in bränsle innan den tänder
+// (Jonte 15/12). Varm Honda tänder ändå inom ca 1 s, så det kostar inget när den är varm.
+static float m_vev_tid1_s = 6.0f;
 static int   m_forsok = 3;
 static float m_paus_s = 3.0f;		// mellan försöken
 static float m_startvarv = 1600.0f;	// varv/min: släpp vevningen och kolla (vevningen själv når ca 1100)
@@ -479,7 +482,7 @@ void generator_init(void) {
 			"gen",
 			"Elverk med fjarrstart (Honda + Goldenmotor + Maxim+ pa CAN). Utan argument: visa lage.\n"
 			"  start | stopp | auto pa|av | hoppa (hoppa over uppvarmningen)\n"
-			"  id N, polpar N, riktning 1|-1, vev A, vevramp S, vevtid S, forsok N, paus S,\n"
+			"  id N, polpar N, riktning 1|-1, vev A, vevramp S, vevtid S, vevtid1 S (forsta forsoket), forsok N, paus S,\n"
 			"  startvarv R, gaarvarv R, kolla S, ladd A (till batteriet), laddramp S, laddmax A (i motorn),\n"
 			"  verk X (motor+Maxim verkningsgrad 0,5-1, 0,87 matt; rattas mot batteristrommen om STATUS 4 hors),\n"
 			"  stoppvarv R, maxvarv R,\n"
@@ -653,7 +656,7 @@ static THD_FUNCTION(gen_thread, arg) {
 				// full ström men stillastående: fastkörd eller fel inkopplad
 				slapp();
 				satt_fel(GEN_FEL_VRIDS_INTE);
-			} else if (t > m_vev_tid_s) {
+			} else if (t > (m_forsok_nr <= 1 ? m_vev_tid1_s : m_vev_tid_s)) {
 				slapp();
 				satt_lage(GEN_PAUS);
 			}
@@ -818,6 +821,7 @@ static void terminal_gen(int argc, const char **argv) {
 		{"vev", &m_vev_a, 0.0f, 300.0f},
 		{"vevramp", &m_vev_ramp_s, 0.0f, 3.0f},
 		{"vevtid", &m_vev_tid_s, 0.5f, 10.0f},
+		{"vevtid1", &m_vev_tid1_s, 0.5f, 10.0f},
 		{"forsok", &forsok_f, 1.0f, 10.0f},
 		{"paus", &m_paus_s, 0.5f, 30.0f},
 		{"startvarv", &m_startvarv, 100.0f, 4000.0f},

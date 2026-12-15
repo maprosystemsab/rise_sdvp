@@ -7,7 +7,7 @@ static float sim_verk=0.87f; static bool sim_status4=false;
 static jmp_buf jb; static int steg_kvar;
 // Honda + Goldenmotor-modell
 static float rpm=0, cmd_crank=0, cmd_brake=0; static bool kill_open=false, kan_tanda=true, can_tyst=false;
-static float tand_tid=0; static bool gar=false; static uint32_t cmd_tid=0;
+static float tand_tid=0, tand_krav=0.4f; /* sekunder vevning innan den tänder (kall Honda utan choke: längre) */ static bool gar=false; static uint32_t cmd_tid=0;
 static can_status_msg st={.id=GEN_VESC_ID,.v_in=51.0f};
 static bool tyst5=false, rela_fast=false;
 // Batteriets inre resistans (30.32): >0 ger v_in = sim_ocv + sim_R · laddström (prov 18/11: ca 0,065 Ω)
@@ -19,7 +19,7 @@ void comm_can_transmit_sid(uint32_t id,uint8_t*d,uint8_t l){ (void)id;(void)l; k
 static void fysik(float dt){
   if(sim_now-cmd_tid>1000*SIM_TICK_PER_MS){cmd_crank=cmd_brake=0;} // VESC-timeout 1 s
   if(!kill_open) gar=false;
-  if(!gar && kill_open && kan_tanda && rpm>300){ tand_tid+=dt; if(tand_tid>0.4f) gar=true; } else if(!gar) tand_tid=0;
+  if(!gar && kill_open && kan_tanda && rpm>300){ tand_tid+=dt; if(tand_tid>tand_krav) gar=true; } else if(!gar) tand_tid=0;
   float mal;
   if(gar) mal=3000.0f - cmd_brake*8.0f; // regulator, last drar ned
   else mal=cmd_crank*10.0f;             // vevvarv ~ 10 rpm/A
@@ -35,7 +35,7 @@ static void kor(float sek){ steg_kvar=(int)(sek*50+0.5f); if(!setjmp(jb)) gen_th
 static void varv(void){ steg_kvar=2; if(!setjmp(jb)) gen_thread(0); }
 static float batt(void){ return cmd_brake*st.duty*sim_verk; }  // laddström in i batteriet i modellen
 static void rapport(const char*t){ printf("  => %s: lage=%s fel=%s rpm=%.0f kill_oppen=%d gar=%d\n",t,lage_namn(m_lage),fel_namn(m_fel),rpm,kill_open,gar); }
-static void nollstall(void){ m_lage=GEN_AV; m_fel=GEN_FEL_INGET; rpm=0; gar=false; kan_tanda=true; can_tyst=false; tyst5=false; rela_fast=false; sim_R=0; st.v_in=51; m_auto=false; sim_timeout=false; m_vill_start=m_vill_stopp=false; kor(0.5);}
+static void nollstall(void){ m_lage=GEN_AV; m_fel=GEN_FEL_INGET; rpm=0; gar=false; kan_tanda=true; tand_krav=0.4f; can_tyst=false; tyst5=false; rela_fast=false; sim_R=0; st.v_in=51; m_auto=false; sim_timeout=false; m_vill_start=m_vill_stopp=false; kor(0.5);}
 int main(void){
   int fel=0; const float ladd_std=m_ladd_a, full_std=m_full_v, trappa_std=m_trappa_v;
   printf("TEST 0: grundvärden (31.3): full 54,2 V, nedtrappning 0,6 V, laddström 30 A, körtak 0,75\n");
@@ -77,6 +77,11 @@ int main(void){
   printf("TEST 12: nedtrappning nära fullt (0,3 V under full)\n"); nollstall(); generator_start(); kor(25); while(st.v_in<m_full_v-0.35f){ st.v_in+=0.1f; kor(0.2f); } kor(6);
   float vant=m_ladd_a*(m_full_v-st.v_in)/m_trappa_v; printf("    batteriström vid %.1f V = %.1f A (väntat %.1f)\n", st.v_in, batt(), vant); if(fabsf(batt()-vant)>0.3f||m_lage!=GEN_LADDAR) fel++;
   st.v_in=51; generator_stopp(); kor(6); m_varm_min=5; m_varm_vila_min=5;
+  printf("TEST 12b (31.6): kall Honda utan choke tänder först efter 4,5 s vevning: första försöket vevar vevtid1 6 s\n"); nollstall(); m_varm_min=0; m_varm_vila_min=0; tand_krav=4.5f;
+  generator_start(); kor(9); rapport("kall, efter 9 s"); printf("    försök %d\n", m_forsok_nr); if(m_lage!=GEN_LADDAR||!gar||m_forsok_nr!=1) fel++;
+  generator_stopp(); kor(6);
+  { float v1=m_vev_tid1_s; m_vev_tid1_s=m_vev_tid_s; nollstall(); tand_krav=4.5f; generator_start(); kor(25); rapport("samma kalla Honda med 3 s första vevning (som 31.5)"); if(m_fel!=GEN_FEL_STARTADE_INTE) fel++; generator_stopp(); kor(1); m_vev_tid1_s=v1; }
+  m_varm_min=5; m_varm_vila_min=5;
   printf("TEST 13: förluster 13 %% utan STATUS 4: batteriströmmen blir ändå inställd (30 A)\n"); nollstall(); m_varm_min=0; m_varm_vila_min=0; sim_verk=0.87f; sim_status4=false;
   generator_start(); kor(25); printf("    ladd %.0f A: batteri %.1f A (motor %.1f A, utan verk hade det blivit %.1f A)\n", m_ladd_a, batt(), cmd_brake, m_ladd_a*sim_verk);
   if(m_lage!=GEN_LADDAR||fabsf(batt()-m_ladd_a)>0.3f||ladd_std!=30.0f) fel++;
