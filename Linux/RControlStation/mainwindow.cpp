@@ -615,6 +615,9 @@ MainWindow::MainWindow(QWidget *parent) :
             autoCenterVisa(pkt.size() >= 11 ? (quint8)pkt[10] : 4);
         }
         if ((quint8)cmd == 152 && id == mVehicle->carId() && pkt.size() >= 15) {
+            // Läge 1-4 = vevar, kollar, paus, laddar: batteriprocenten ur spänningskurvan.
+            const int genLage = (quint8)pkt[2];
+            mVehicle->setGeneratorRunning(genLage >= 1 && genLage <= 4);
             genVisa(pkt);
         }
     });

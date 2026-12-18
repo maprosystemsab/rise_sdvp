@@ -149,6 +149,12 @@ QString VehicleData::faultText(int code)
     }
 }
 
+void VehicleData::setGeneratorRunning(bool running)
+{
+    mGenRunning = running;
+    mGenAge.restart();
+}
+
 bool VehicleData::parseAngle(const QString &text, double &deg, bool &ok)
 {
     static const QRegularExpression re("Vinkelgivare:.*vinkel\\s+(-?[0-9.]+)");
@@ -194,11 +200,9 @@ void VehicleData::packetReceived(quint8 id, quint8 cmd, const QByteArray &pkt)
             qint16 duty1000 = qFromBigEndian<qint16>(e + 9);
             if (age < VESC_FRESH_MS) {
                 fresh++;
-                // Med tecken (2026-12-18): motorström × duty är batteriströmmen, positiv
-                // när motorn drar och negativ när den bromsar/laddar. Förut med belopp, så
-                // elverkets Maxim+ (bromsar 30 A in i batteriet) räknades som förbrukning:
-                // procenten sjönk medan elverket laddade och roboten räknades inte som stilla.
-                power += (cur10 / 10.0) * (duty1000 / 1000.0) * vin;
+                // Belopp (med tecken prövades 2026-12-18, men Maxim+ gav plus när den
+                // laddade). Medan elverket går räknas effekten inte, se setGeneratorRunning.
+                power += std::fabs((cur10 / 10.0) * (duty1000 / 1000.0)) * vin;
             }
         }
         mPowerW = power;
@@ -266,6 +270,7 @@ void VehicleData::tick(bool connected)
             mRestPercent = -1.0;
             mFullCharged = false;
             mFullSince = -1.0;
+            mGenWasRunning = false;
             mCharging = -1;
         }
         return;
@@ -281,20 +286,22 @@ void VehicleData::tick(bool connected)
     double v = mState.vin;
     double speed = std::fabs(mState.speed);
     double power = mHavePower ? mPowerW : 0.0;
+    // Elverket igång (status 152 färsk): Maxim+ syns som effekt men är laddning.
+    bool gen = mGenRunning && mGenAge.isValid() && mGenAge.elapsed() < 3000;
 
     if (mLastTick >= 0.0) {
         double dt = now - mLastTick;
         if (dt > 0.0 && dt <= MAX_DT_S) {
-            mEnergyWh += power * dt / 3600.0;
+            if (!gen) {
+                mEnergyWh += power * dt / 3600.0;
+            }
             mDistanceM += speed * dt;
         }
     }
     mLastTick = now;
 
     bool still = speed < STILL_SPEED_MS && power < STILL_POWER_W;
-    // Vila = stilla och ingen ström alls. Laddar elverket (negativ effekt) räknas
-    // energin in i stället för att procenten tas ur den uppdrivna laddspänningen.
-    bool idle = still && power > -STILL_POWER_W;
+    bool idle = still && !gen;
     if (still) {
         if (mStillSince < 0.0) {
             mStillSince = now;
@@ -314,7 +321,9 @@ void VehicleData::tick(bool connected)
     bool topVoltage = mCfg.batteryType == "linear"
             ? voltPercent >= FULL_PERCENT
             : (mCfg.seriesCells > 0 && v / mCfg.seriesCells >= FULL_CELL_V);
-    if (counting && still && topVoltage) {
+    // Med elverket igång syns Maxim+ som effekt: stilla = bara farten.
+    bool stillForTop = gen ? speed < STILL_SPEED_MS : still;
+    if (counting && stillForTop && topVoltage) {
         if (mFullSince < 0.0) {
             mFullSince = now;
         }
@@ -325,6 +334,25 @@ void VehicleData::tick(bool connected)
         }
     } else {
         mFullSince = -1.0;
+    }
+    if (mGenWasRunning && !gen && !mFullCharged) {
+        mRestPercent = -1.0;      // Hondan av utan att nå toppen: vilan bestämmer igen
+    }
+    mGenWasRunning = gen;
+    if (gen) {
+        // Elverket igång (Jonte 2026-12-18): procenten direkt ur spänningskurvan, 100 % om
+        // laddningen nått toppen. När Hondan stängs av tar vilan/nedräkningen över.
+        mPercent = mFullCharged ? 100.0 : voltPercent;
+        mCharging = 1;
+        mWhPerKm = -1.0;
+        mRangeKm = -1.0;
+        if (!mLog.isOpen()) {
+            startLog();
+        }
+        if (++mLogCounter % 2 == 0) {
+            writeLog();
+        }
+        return;
     }
     if (mFullCharged && mRestPercent >= 0.0) {
         double counted = mRestPercent - (mEnergyWh - mRestEnergyWh) / mCfg.capacityWh * 100.0;

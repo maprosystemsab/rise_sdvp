@@ -4,8 +4,9 @@
  * lutning och kurs, felkoder i klartext och en körlogg (CSV) på den här datorn.
  *
  * - Spänning, fart, temperatur, felkod, roll/pitch/yaw: styrkortets CMD_GET_STATE.
- * - Effekt: CMD_GET_VESC_STATUS (140), motorström × duty × spänning med tecken (negativ =
- *   elverket laddar; då räknas energin in i procenten).
+ * - Effekt (för räckvidden): CMD_GET_VESC_STATUS (140), |motorström × duty| × spänning.
+ * - Elverket igång (CMD_GENERATOR 152, setGeneratorRunning): procenten ur spänningskurvan,
+ *   ingen energi räknas; när Hondan stängs av tar vilan/nedräkningen över.
  * - Styrvinkel: terminalkommandot "vinkel" (RobAnt-firmware). Svaret visas inte i
  *   terminalen när det är statusrutan som frågat (hideAnglePrint).
  * - Batteriet: ställs in per maskin (knappen Batteri och fordon i statusrutan), samma
@@ -61,6 +62,8 @@ public:
     double percent() const { return mPercent; }
 
     void stateReceived(quint8 id, const CAR_STATE &state);
+    // Elverkets status (152): true = Hondan vevar/går/laddar. Gäller i 3 s.
+    void setGeneratorRunning(bool running);
     void packetReceived(quint8 id, quint8 cmd, const QByteArray &pkt);
     // Var 500:e ms: räknar fram värdena, skriver körloggen. Ger frågor att skicka
     // till bilen (vinkel / VESC-status) via pending*().
@@ -107,6 +110,9 @@ private:
     double mStillSince = -1.0;
     bool mFullCharged = false;      // laddat fullt: 100 % räknas ner, vilospänningen väntar
     double mFullSince = -1.0;       // stilla med toppspänning sedan (s), < 0 = inte nu
+    bool mGenRunning = false;       // elverket igång enligt senaste 152-status
+    QElapsedTimer mGenAge;
+    bool mGenWasRunning = false;
     QList<QPair<double, double>> mVolts; // (tid s, spänning)
     int mCharging = -1;             // -1 vet inte, 0 nej, 1 ja
     double mEnergyWh = 0.0;
