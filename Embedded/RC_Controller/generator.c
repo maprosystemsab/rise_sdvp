@@ -31,8 +31,12 @@
 	    start, eftersom last bara kan sänka den) med LiFePO4-tabellen (16 celler);
 	  - under LADDAR räknas laddningen in (Maxim+ batteriström STATUS 4, annars |motorström|·duty·verk);
 	  - start + laddat/`kapacitet` når `mal` -> STOPPAR. `full` (spänningen) ligger kvar som reserv.
-	Kör roboten medan elverket laddar går en del av strömmen till drivningen och batteriet får mindre
-	än räknat: då stannar elverket tidigare, aldrig senare. Start över målet vägras (`gen mal 0` = av).
+	Start över målet vägras (`gen mal 0` = av).
+	31.7: roboten kör medan elverket startar och laddar (automatiken): övriga VESC:ars batteriström
+	(drivning, styrning, pumpar; STATUS 4, annars ström·duty ur STATUS 1) räknas
+	  - in i vilospänningen: vila = spänning + `inre` · ström (batteriets inre resistans, 0,065 Ω
+	    uppmätt 18/11), annars sänker lasten spänningen ca 2,5 V vid 40 A och procenten blir för låg;
+	  - bort från laddningen: batteriet får elverkets ström minus det drivningen tar (netto).
 
 	Säkerhet:
 	  - stoppkabeln är jordad i alla lägen utom VEVAR/KOLLAR/PAUS/LADDAR;
@@ -152,7 +156,11 @@ static float m_kap_ah = 80.0f;			// 4096 Wh / 51,2 V (4 × 12 V 80 Ah LiFePO4 i 
 static float m_vila_max[GEN_VILA_FONSTER];	// högsta spänningen per sekund (ringbuffert, 0 = ingen)
 static int   m_vila_idx = 0;
 static float m_start_pct = -1.0f;	// uppskattad procent vid start (-1 = okänd)
-static float m_laddat_ah = 0.0f;	// laddat sedan start
+static float m_laddat_ah = 0.0f;	// laddat sedan start (netto: elverket minus övriga VESC:ar, 31.7)
+// 31.7: batteriets inre resistans (Ω) för lastkompenseringen av vilospänningen (prov 18/11: ca 0,065)
+static float m_inre_r = 0.065f;
+#define GEN_KOMP_MAX_V		4.0f	// lastkompenseringen högst så här mycket (orimlig ström ska inte skena)
+static float m_ovriga_a = 0.0f;	// övriga VESC:ars batteriström (A, positiv = drar ur batteriet)
 
 static volatile GEN_LAGE m_lage = GEN_AV;
 static volatile GEN_FEL m_fel = GEN_FEL_INGET;
@@ -249,6 +257,41 @@ static float soc_ur_spanning(float pack_v) {
 	return 100.0f;
 }
 
+/**
+ * 31.7: övriga VESC:ars batteriström (drivning, styrning, pumpar), alla färska på CAN utom
+ * elverket. STATUS 4 (current_in) om den hörs, annars motorström · duty (STATUS 1), med tecken
+ * (bromsning återmatar). Positiv = drar ur batteriet. Styrkortets egen förbrukning räknas inte.
+ */
+static float ovriga_strom_a(void) {
+	float sum = 0.0f;
+	for (int i = 0;;i++) {
+		can_status_msg *st = comm_can_get_status_msg_index(i);
+		if (!st) {
+			break;
+		}
+		if (st->id < 0 || st->id == m_id || st->rx_time == 0 || ms_sedan(st->rx_time) > GEN_CAN_TYST_MS) {
+			continue;
+		}
+		if (st->rx_time_4 != 0 && ms_sedan(st->rx_time_4) <= GEN_CAN_TYST_MS) {
+			sum += st->current_in;
+		} else {
+			sum += st->current * st->duty;
+		}
+	}
+	return sum;
+}
+
+/** 31.7: spänningen just nu omräknad till vila (lastens spänningsfall tillagt). */
+static float spanning_utan_last(void) {
+	float k = m_inre_r * m_ovriga_a;
+	if (k > GEN_KOMP_MAX_V) {
+		k = GEN_KOMP_MAX_V;
+	} else if (k < -GEN_KOMP_MAX_V) {
+		k = -GEN_KOMP_MAX_V;
+	}
+	return m_vin + k;
+}
+
 /** 31.7: vilospänningen = högsta färska spänningen de senaste GEN_VILA_FONSTER s (0 = ingen). */
 static float vilospanning(void) {
 	float v = 0.0f;
@@ -258,7 +301,7 @@ static float vilospanning(void) {
 		}
 	}
 	if (v < 1.0f && m_vin_ok) {
-		v = m_vin;
+		v = spanning_utan_last();
 	}
 	return v;
 }
@@ -586,7 +629,8 @@ void generator_init(void) {
 			"    varmvila 0 + varmtid 0 = sommar,\n"
 			"  tak X (drivningens duty-faktor under drift), full V, trappa V (nedtrappning fore full),\n"
 			"  maxspanning V (overspanningsfel), startspanning V, tapp S,\n"
-			"  mal PROCENT (laddmal, raknat i Ah fran vilospanningen; 0 = av, bara full), kapacitet AH\n"
+			"  mal PROCENT (laddmal, raknat i Ah fran vilospanningen; 0 = av, bara full), kapacitet AH,\n"
+			"  inre OHM (batteriets inre resistans for lastkompenseringen, 0 = av)\n"
 			"  (installningarna nollstalls vid omstart)",
 			"[start|stopp|auto pa|av|NAMN VARDE]",
 			terminal_gen);
@@ -616,8 +660,12 @@ static THD_FUNCTION(gen_thread, arg) {
 			m_vila_idx = (m_vila_idx + 1) % GEN_VILA_FONSTER;
 			m_vila_max[m_vila_idx] = 0.0f;
 		}
-		if (m_vin_ok && (m_lage == GEN_AV || m_lage == GEN_STOPPAD_FEL) && m_vin > m_vila_max[m_vila_idx]) {
-			m_vila_max[m_vila_idx] = m_vin;
+		m_ovriga_a = ovriga_strom_a();
+		if (m_vin_ok && (m_lage == GEN_AV || m_lage == GEN_STOPPAD_FEL)) {
+			float v = spanning_utan_last();	// 31.7: körande robot
+			if (v > m_vila_max[m_vila_idx]) {
+				m_vila_max[m_vila_idx] = v;
+			}
 		}
 
 		// Kommandon. Nödstoppet först.
@@ -742,9 +790,10 @@ static THD_FUNCTION(gen_thread, arg) {
 			if (m_lage == GEN_LADDAR && m_status_ok && dt_s < 1.0f) {
 				float i = m_batt_ok ? m_batt_a :
 						(m_strom < 0.0f ? -m_strom * m_duty * (m_verk > 0.5f ? m_verk : 0.5f) : 0.0f);
-				if (i > 0.0f) {
-					m_laddat_ah += i * dt_s / 3600.0f;
+				if (i < 0.0f) {
+					i = 0.0f;
 				}
+				m_laddat_ah += (i - m_ovriga_a) * dt_s / 3600.0f;	// 31.7: netto (drivningen tar en del)
 			}
 		}
 
@@ -983,6 +1032,7 @@ static void terminal_gen(int argc, const char **argv) {
 		{"tapp", &m_tapp_s, 0.0f, 3600.0f},
 		{"mal", &m_mal_pct, 0.0f, 95.0f},
 		{"kapacitet", &m_kap_ah, 10.0f, 1000.0f},
+		{"inre", &m_inre_r, 0.0f, 0.3f},
 	};
 	const int n = sizeof(p) / sizeof(p[0]);
 
@@ -1059,6 +1109,8 @@ static void terminal_gen(int argc, const char **argv) {
 			commands_printf("  Laddmal %.0f %%: batteriet ca %.0f %% (start %.0f %% + %.1f Ah)",
 					(double)m_mal_pct, (double)u, (double)m_start_pct, (double)m_laddat_ah);
 		} else {
+			commands_printf("  Ovriga VESC:ar drar %.1f A (vila = %.1f V + %.1f V)", (double)m_ovriga_a,
+					(double)m_vin, (double)(spanning_utan_last() - m_vin));
 			commands_printf("  Laddmal %.0f %%, vila nu %.1f V = ca %.0f %%", (double)m_mal_pct,
 					(double)vilospanning(), (double)soc_ur_spanning(vilospanning()));
 		}

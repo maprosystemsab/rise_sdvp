@@ -12,7 +12,10 @@ static can_status_msg st={.id=GEN_VESC_ID,.v_in=51.0f};
 static bool tyst5=false, rela_fast=false;
 // Batteriets inre resistans (30.32): >0 ger v_in = sim_ocv + sim_R · laddström (prov 18/11: ca 0,065 Ω)
 static float sim_R=0, sim_ocv=51; // STATUS 5 tyst; reläet fastbränt (stoppkabeln jordas inte)
-can_status_msg *comm_can_get_status_msg_id(int id){ if(id!=GEN_VESC_ID) return 0; return &st; }
+// 31.7: en drivnings-VESC (ID 125) som drar sim_driv_a ur batteriet när sim_driv är på
+static can_status_msg drv={.id=125}; static bool sim_driv=false, sim_driv_status4=false; static float sim_driv_a=0;
+can_status_msg *comm_can_get_status_msg_id(int id){ if(id==125) return &drv; if(id!=GEN_VESC_ID) return 0; return &st; }
+can_status_msg *comm_can_get_status_msg_index(int i){ if(i==0) return &st; if(i==1) return &drv; return 0; }
 void comm_can_transmit_eid(uint32_t id,uint8_t*d,uint8_t l){ (void)l; int32_t i=0; float a=buffer_get_int32(d,&i)/1000.0f;
   int cmd=id>>8; cmd_tid=sim_now; if(cmd==1){cmd_crank=a;cmd_brake=0;} else {cmd_brake=a;cmd_crank=0;} }
 void comm_can_transmit_sid(uint32_t id,uint8_t*d,uint8_t l){ (void)id;(void)l; kill_open=rela_fast||d[1]==1; }
@@ -27,7 +30,8 @@ static void fysik(float dt){
   float k = gar?2.0f:3.0f; rpm += (mal-rpm)*k*dt; if(rpm<0)rpm=0;
   if(!can_tyst){ st.rx_time=sim_now; if(!tyst5) st.rx_time_5=sim_now; st.rpm=rpm*4.0f; st.current= gar? -cmd_brake : cmd_crank; st.duty= gar? 0.6f : 0.2f;
     if(sim_status4){ st.rx_time_4=sim_now; st.current_in= gar? -cmd_brake*st.duty*sim_verk : cmd_crank*st.duty/sim_verk; } }
-  if(sim_R>0) st.v_in = sim_ocv + sim_R*(gar? cmd_brake*st.duty*sim_verk : 0.0f);
+  if(sim_driv){ drv.rx_time=sim_now; drv.duty=0.8f; drv.current=sim_driv_a/drv.duty; if(sim_driv_status4){ drv.rx_time_4=sim_now; drv.current_in=sim_driv_a; } }
+  if(sim_R>0) st.v_in = sim_ocv + sim_R*((gar? cmd_brake*st.duty*sim_verk : 0.0f) - (sim_driv? sim_driv_a : 0.0f));
 }
 void chThdSleepMilliseconds(int ms){ fysik(ms/1000.0f); sim_now+=ms*SIM_TICK_PER_MS; if(--steg_kvar<=0) longjmp(jb,1); }
 static void kor(float sek){ steg_kvar=(int)(sek*50+0.5f); if(!setjmp(jb)) gen_thread(0); }
@@ -35,7 +39,7 @@ static void kor(float sek){ steg_kvar=(int)(sek*50+0.5f); if(!setjmp(jb)) gen_th
 static void varv(void){ steg_kvar=2; if(!setjmp(jb)) gen_thread(0); }
 static float batt(void){ return cmd_brake*st.duty*sim_verk; }  // laddström in i batteriet i modellen
 static void rapport(const char*t){ printf("  => %s: lage=%s fel=%s rpm=%.0f kill_oppen=%d gar=%d\n",t,lage_namn(m_lage),fel_namn(m_fel),rpm,kill_open,gar); }
-static void nollstall(void){ m_lage=GEN_AV; m_fel=GEN_FEL_INGET; rpm=0; gar=false; kan_tanda=true; tand_krav=0.4f; can_tyst=false; tyst5=false; rela_fast=false; sim_R=0; st.v_in=51; m_auto=false; sim_timeout=false; m_vill_start=m_vill_stopp=false; memset(m_vila_max,0,sizeof(m_vila_max)); kor(0.5);}
+static void nollstall(void){ m_lage=GEN_AV; m_fel=GEN_FEL_INGET; rpm=0; gar=false; kan_tanda=true; tand_krav=0.4f; can_tyst=false; tyst5=false; rela_fast=false; sim_R=0; st.v_in=51; m_auto=false; sim_timeout=false; m_vill_start=m_vill_stopp=false; memset(m_vila_max,0,sizeof(m_vila_max)); sim_driv=false; sim_driv_status4=false; drv.rx_time=0; drv.rx_time_4=0; kor(0.5);}
 int main(void){
   int fel=0; const float ladd_std=m_ladd_a, full_std=m_full_v, trappa_std=m_trappa_v;
   printf("TEST 0: grundvärden (31.3): full 54,2 V, nedtrappning 0,6 V, laddström 30 A, körtak 0,75\n");
@@ -216,6 +220,30 @@ int main(void){
     const char *a3[]={"gen","mal","0"}; terminal_gen(3,a3); if(m_mal_pct!=0.0f) fel++;
     printf("    mal efter 10/80/0: %.0f\n", m_mal_pct); m_mal_pct=75; sim_tyst=false; }
   sim_status4=false;
+
+  // ---------------- 31.7 ----------------
+  printf("TEST 25 (31.7): automatiken startar medan roboten kör (40 A, batteriet egentligen 52,0 V = 40 %%)\n");
+  nollstall(); m_varm_vila_min=0; m_varm_min=0; sim_status4=true; sim_R=0.065f; sim_ocv=52.0f; sim_driv=true; sim_driv_a=40.0f; m_start_v=49.5f;
+  kor(2); printf("    spänning under körning %.2f V (vila %.1f V)\n", st.v_in, sim_ocv); generator_auto(true); kor(40);
+  printf("    start: %.1f %% (rätt %.1f %%, utan kompensering hade det blivit %.1f %%), läge %s\n", m_start_pct, soc_ur_spanning(52.0f), soc_ur_spanning(st.v_in), lage_namn(m_lage));
+  if(m_lage!=GEN_LADDAR||fabsf(m_start_pct-soc_ur_spanning(52.0f))>1.0f) fel++;
+  kor(600); printf("    10 min laddning medan den kör 40 A: netto %.1f Ah, uppskattat %.1f %%, läge %s\n", m_laddat_ah, uppskattad_pct(), lage_namn(m_lage));
+  if(m_laddat_ah>-1.0f||m_lage!=GEN_LADDAR) fel++;   /* 30 A in, 40 A ut: batteriet tappar */
+  for(int i=0;i<40;i++){ sim_driv_a-=1.0f; kor(0.1f); } /* gasrampen: 40 -> 0 A på 4 s */ if(m_lage!=GEN_LADDAR) fel++;
+  { float u0=uppskattad_pct(); int s=0; while(m_lage==GEN_LADDAR && s<3*3600){ kor(10); s+=10; }
+    printf("    roboten stannar: elverket stoppar efter %.0f min till, uppskattat %.1f %%, läge %s\n", s/60.0, uppskattad_pct(), lage_namn(m_lage));
+    float vant_min=(75.0f-u0)*0.8f/30.0f*60.0f; (void)vant_min; if(m_lage!=GEN_AV||m_fel!=GEN_FEL_INGET||fabsf(uppskattad_pct()-75.0f)>0.5f) fel++; }
+  generator_auto(false); m_start_v=49.5f; kor(8);
+
+  printf("TEST 25b: samma men drivnings-VESC:en skickar STATUS 4 (batteriström direkt)\n");
+  nollstall(); m_varm_vila_min=0; m_varm_min=0; sim_status4=true; sim_R=0.065f; sim_ocv=52.0f; sim_driv=true; sim_driv_status4=true; sim_driv_a=40.0f;
+  kor(2); generator_start(); kor(2); printf("    start %.1f %%\n", m_start_pct); if(fabsf(m_start_pct-soc_ur_spanning(52.0f))>1.0f) fel++;
+  kor(60); printf("    netto efter 1 min: %.2f Ah (väntat ca -0,17)\n", m_laddat_ah); if(m_laddat_ah>0.0f) fel++; generator_stopp(); kor(8);
+
+  printf("TEST 25c: gen inre 0 stänger av kompenseringen\n");
+  nollstall(); m_inre_r=0; sim_R=0.065f; sim_ocv=52.0f; sim_driv=true; sim_driv_a=40.0f; kor(65); generator_start(); kor(2);
+  printf("    start %.1f %% (okompenserat %.1f %%)\n", m_start_pct, soc_ur_spanning(52.0f-2.6f)); if(fabsf(m_start_pct-soc_ur_spanning(52.0f-2.6f))>1.0f) fel++;
+  generator_stopp(); kor(8); m_inre_r=0.065f; sim_status4=false;
 
   printf("\n%s (%d fel)\n", fel?"MISSLYCKADES":"ALLA TESTER OK", fel); return fel;
 }
