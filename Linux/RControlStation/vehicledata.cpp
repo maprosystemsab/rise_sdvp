@@ -17,16 +17,19 @@ const double REST_FOR_PERCENT_S = 60.0; // stilla så länge -> ny procent ur sp
 const double REST_BEFORE_CHARGE_S = 90.0;
 const double CHARGE_WINDOW_S = 60.0;
 const double CHARGE_SLOPE_V_PER_MIN = 0.05;
-// Fulladdat: stilla med laddarens toppspänning i FULL_HOLD_S. Då visas 100 % och räknas ner
-// med förbrukad energi, i stället för att hoppa ner till vilospänningens procent när
-// laddaren dras ur. LiFePO4: minst FULL_CELL_V per cell. Laddarens underhållsladdning är
-// 13,6 V per 12 V-batteri = 3,40 V. Elverket trappar ned strömmen de sista 0,6 V före
-// `full` 54,2 V och stannar där: 54,1 V (3,38 V) nås först när strömmen fallit till ca 6 A,
-// alltså nästan fullt. Elverkets 30 A gav bara 53,6-53,7 V (3,35 V) vid 20-30 %.
-// Linjärt batteri: FULL_PERCENT.
-const double FULL_CELL_V = 3.38;
+// Fulladdat (bara den riktiga laddaren, Jonte 2026-12-18): stilla, elverket av, med
+// laddarens toppspänning i FULL_HOLD_S. Då visas 100 % och räknas ner med förbrukad energi,
+// i stället för att hoppa ner till vilospänningens procent när laddaren dras ur. LiFePO4:
+// minst FULL_CELL_V per cell (laddarens underhållsladdning 13,6 V per 12 V-batteri = 3,40 V;
+// elverket stannar vid `full` 54,2 V = 3,3875 V och kommer aldrig dit). Linjärt: FULL_PERCENT.
+const double FULL_CELL_V = 3.39;
 const double FULL_PERCENT = 99.0;
-const double FULL_HOLD_S = 60.0;
+const double FULL_HOLD_S = 120.0;
+// Elverket: procenten = vilan före start + laddad energi (uppmätt laddeffekt), högst
+// GEN_MAX_PERCENT (bara laddaren ger 100). Efter stoppet är spänningen uppdriven en
+// stund, så vilan tar över först efter GEN_SETTLE_S.
+const double GEN_MAX_PERCENT = 99.0;
+const double GEN_SETTLE_S = 1800.0;
 // Fulladdningen släpps när den nedräknade procenten kommit hit (därunder gäller
 // vilospänningen igen) eller om vilospänningen säger så här mycket mindre (fel antagande).
 const double FULL_RELEASE_PERCENT = 90.0;
@@ -149,9 +152,10 @@ QString VehicleData::faultText(int code)
     }
 }
 
-void VehicleData::setGeneratorRunning(bool running)
+void VehicleData::setGeneratorRunning(bool running, double chargeW)
 {
     mGenRunning = running;
+    mGenChargeW = running ? qMax(0.0, chargeW) : 0.0;
     mGenAge.restart();
 }
 
@@ -271,6 +275,7 @@ void VehicleData::tick(bool connected)
             mFullCharged = false;
             mFullSince = -1.0;
             mGenWasRunning = false;
+            mGenStoppedAt = -1.0;
             mCharging = -1;
         }
         return;
@@ -292,7 +297,9 @@ void VehicleData::tick(bool connected)
     if (mLastTick >= 0.0) {
         double dt = now - mLastTick;
         if (dt > 0.0 && dt <= MAX_DT_S) {
-            if (!gen) {
+            if (gen) {
+                mEnergyWh -= mGenChargeW * dt / 3600.0;   // laddat: "förbrukat" minskar
+            } else {
                 mEnergyWh += power * dt / 3600.0;
             }
             mDistanceM += speed * dt;
@@ -321,9 +328,7 @@ void VehicleData::tick(bool connected)
     bool topVoltage = mCfg.batteryType == "linear"
             ? voltPercent >= FULL_PERCENT
             : (mCfg.seriesCells > 0 && v / mCfg.seriesCells >= FULL_CELL_V);
-    // Med elverket igång syns Maxim+ som effekt: stilla = bara farten.
-    bool stillForTop = gen ? speed < STILL_SPEED_MS : still;
-    if (counting && stillForTop && topVoltage) {
+    if (counting && still && !gen && topVoltage) {
         if (mFullSince < 0.0) {
             mFullSince = now;
         }
@@ -335,14 +340,29 @@ void VehicleData::tick(bool connected)
     } else {
         mFullSince = -1.0;
     }
-    if (mGenWasRunning && !gen && !mFullCharged) {
-        mRestPercent = -1.0;      // Hondan av utan att nå toppen: vilan bestämmer igen
+    auto counted = [&]() {
+        return mRestPercent - (mEnergyWh - mRestEnergyWh) / mCfg.capacityWh * 100.0;
+    };
+    if (gen && !mGenWasRunning) {
+        mFullCharged = false;
+        if (mRestPercent < 0.0) {             // vilan före start (Hondan vevar fortfarande)
+            mRestPercent = voltPercent;
+            mRestEnergyWh = mEnergyWh;
+        }
+    }
+    if (!gen && mGenWasRunning) {
+        mGenStoppedAt = now;
+        if (counting && mRestPercent >= 0.0) {
+            mRestPercent = qBound(0.0, counted(), GEN_MAX_PERCENT);
+            mRestEnergyWh = mEnergyWh;
+        }
     }
     mGenWasRunning = gen;
     if (gen) {
-        // Elverket igång (Jonte 2026-12-18): procenten direkt ur spänningskurvan, 100 % om
-        // laddningen nått toppen. När Hondan stängs av tar vilan/nedräkningen över.
-        mPercent = mFullCharged ? 100.0 : voltPercent;
+        // Elverket igång: vilan före start + laddad energi, högst 99 % (Jonte 2026-12-18:
+        // bara den riktiga laddaren ger 100 %).
+        mPercent = (counting && mRestPercent >= 0.0) ? qBound(0.0, counted(), GEN_MAX_PERCENT)
+                                                     : qMin(voltPercent, GEN_MAX_PERCENT);
         mCharging = 1;
         mWhPerKm = -1.0;
         mRangeKm = -1.0;
@@ -354,6 +374,7 @@ void VehicleData::tick(bool connected)
         }
         return;
     }
+    bool settled = mGenStoppedAt < 0.0 || now - mGenStoppedAt >= GEN_SETTLE_S;
     if (mFullCharged && mRestPercent >= 0.0) {
         double counted = mRestPercent - (mEnergyWh - mRestEnergyWh) / mCfg.capacityWh * 100.0;
         if (counted <= FULL_RELEASE_PERCENT
@@ -362,7 +383,7 @@ void VehicleData::tick(bool connected)
             mFullCharged = false;
         }
     }
-    if (!mFullCharged && idle && (mRestPercent < 0.0 || now - mStillSince >= REST_FOR_PERCENT_S)) {
+    if (!mFullCharged && idle && (mRestPercent < 0.0 || (settled && now - mStillSince >= REST_FOR_PERCENT_S))) {
         mRestPercent = voltPercent;
         mRestEnergyWh = mEnergyWh;
     }

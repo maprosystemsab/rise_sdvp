@@ -615,9 +615,14 @@ MainWindow::MainWindow(QWidget *parent) :
             autoCenterVisa(pkt.size() >= 11 ? (quint8)pkt[10] : 4);
         }
         if ((quint8)cmd == 152 && id == mVehicle->carId() && pkt.size() >= 15) {
-            // Läge 1-4 = vevar, kollar, paus, laddar: batteriprocenten ur spänningskurvan.
+            // Läge 1-4 = vevar, kollar, paus, laddar. Laddeffekten in i batteriet som i
+            // elverksrutan: 0,0076 × |fasström| × varv (uppmätt mot Maxim+, ±3 %).
             const int genLage = (quint8)pkt[2];
-            mVehicle->setGeneratorRunning(genLage >= 1 && genLage <= 4);
+            const int genVarv = (qint16)(((quint8)pkt[4] << 8) | (quint8)pkt[5]);
+            const double genStrom = (qint16)(((quint8)pkt[6] << 8) | (quint8)pkt[7]) / 10.0;
+            const double genW = (genLage == 4 && genStrom < -1.0 && genVarv > 1000)
+                    ? 0.0076 * -genStrom * genVarv : 0.0;
+            mVehicle->setGeneratorRunning(genLage >= 1 && genLage <= 4, genW);
             genVisa(pkt);
         }
     });
