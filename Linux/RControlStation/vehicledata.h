@@ -45,7 +45,7 @@ class VehicleData : public QObject
 public:
     explicit VehicleData(QObject *parent = nullptr);
 
-    void setConfig(const VehicleConfig &cfg) { mCfg = cfg; mRestPercent = -1.0; }
+    void setConfig(const VehicleConfig &cfg) { mCfg = cfg; mRestPercent = -1.0; mFullCharged = false; mFullSince = -1.0; }
     const VehicleConfig &config() const { return mCfg; }
 
     // Batteri: procent ur vilospänningen för en LiFePO4-cell (16 i serie).
@@ -104,6 +104,8 @@ private:
     double mRestPercent = -1.0;
     double mRestEnergyWh = 0.0;
     double mStillSince = -1.0;
+    bool mFullCharged = false;      // laddat fullt: 100 % räknas ner, vilospänningen väntar
+    double mFullSince = -1.0;       // stilla med toppspänning sedan (s), < 0 = inte nu
     QList<QPair<double, double>> mVolts; // (tid s, spänning)
     int mCharging = -1;             // -1 vet inte, 0 nej, 1 ja
     double mEnergyWh = 0.0;

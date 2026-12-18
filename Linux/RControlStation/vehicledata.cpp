@@ -17,6 +17,18 @@ const double REST_FOR_PERCENT_S = 60.0; // stilla så länge -> ny procent ur sp
 const double REST_BEFORE_CHARGE_S = 90.0;
 const double CHARGE_WINDOW_S = 60.0;
 const double CHARGE_SLOPE_V_PER_MIN = 0.05;
+// Fulladdat: stilla med laddarens toppspänning i FULL_HOLD_S. Då visas 100 % och räknas ner
+// med förbrukad energi, i stället för att hoppa ner till vilospänningens procent när
+// laddaren dras ur. LiFePO4: minst FULL_CELL_V per cell (laddarens underhållsladdning
+// 13,6 V per 12 V-batteri = 3,40 V; elverkets 30 A gav bara 3,35 V vid 20-30 %, och
+// elverkets "full" 54,2 V = 3,39 V räknas inte som fulladdat). Linjärt: FULL_PERCENT.
+const double FULL_CELL_V = 3.39;
+const double FULL_PERCENT = 99.0;
+const double FULL_HOLD_S = 120.0;
+// Fulladdningen släpps när den nedräknade procenten kommit hit (därunder gäller
+// vilospänningen igen) eller om vilospänningen säger så här mycket mindre (fel antagande).
+const double FULL_RELEASE_PERCENT = 90.0;
+const double FULL_DISAGREE_PERCENT = 30.0;
 const double STILL_SPEED_MS = 0.1;
 const double STILL_POWER_W = 30.0;
 const double MIN_DISTANCE_FOR_RATE_M = 200.0;
@@ -26,9 +38,12 @@ const int ANGLE_GIVE_UP = 10;           // obesvarade "vinkel" i rad -> sluta fr
 // Senaste automatiska "vinkel"-fråga (ms sedan epok), för att dölja svaret i terminalen.
 qint64 gLastAutoAngleQuery = 0;
 
+// Cellens vilospänning -> procent. Toppen rättad 2026-12-18: en fulladdad cell som vilat
+// ligger på ca 3,34-3,35 V (förut 90 %, så FMV 1 visade 99 % med laddaren i och 88 % när
+// den drogs ur). Nu följer toppen den vanliga vilotabellen för LiFePO4.
 const double LIFEPO4_CELL[][2] = {
     {2.50, 0.0}, {3.00, 10.0}, {3.20, 20.0}, {3.22, 30.0}, {3.25, 40.0}, {3.26, 50.0},
-    {3.27, 60.0}, {3.30, 70.0}, {3.32, 80.0}, {3.35, 90.0}, {3.40, 100.0},
+    {3.27, 60.0}, {3.285, 70.0}, {3.30, 80.0}, {3.325, 90.0}, {3.35, 99.0}, {3.40, 100.0},
 };
 }
 
@@ -243,6 +258,8 @@ void VehicleData::tick(bool connected)
             mStillSince = -1.0;
             mVolts.clear();
             mRestPercent = -1.0;
+            mFullCharged = false;
+            mFullSince = -1.0;
             mCharging = -1;
         }
         return;
@@ -284,7 +301,31 @@ void VehicleData::tick(bool connected)
 
     // Procent: ur vilospänningen, sedan nedräknad med förbrukad energi.
     double voltPercent = batteryPercent(v);
-    if (still && (mRestPercent < 0.0 || now - mStillSince >= REST_FOR_PERCENT_S)) {
+    bool counting = mCfg.capacityWh > 0.0;
+    bool topVoltage = mCfg.batteryType == "linear"
+            ? voltPercent >= FULL_PERCENT
+            : (mCfg.seriesCells > 0 && v / mCfg.seriesCells >= FULL_CELL_V);
+    if (counting && still && topVoltage) {
+        if (mFullSince < 0.0) {
+            mFullSince = now;
+        }
+        if (now - mFullSince >= FULL_HOLD_S) {
+            mFullCharged = true;          // laddaren har hållit toppen: fulladdat
+            mRestPercent = 100.0;
+            mRestEnergyWh = mEnergyWh;
+        }
+    } else {
+        mFullSince = -1.0;
+    }
+    if (mFullCharged && mRestPercent >= 0.0) {
+        double counted = mRestPercent - (mEnergyWh - mRestEnergyWh) / mCfg.capacityWh * 100.0;
+        if (counted <= FULL_RELEASE_PERCENT
+                || (still && now - mStillSince >= REST_FOR_PERCENT_S
+                    && voltPercent < counted - FULL_DISAGREE_PERCENT)) {
+            mFullCharged = false;
+        }
+    }
+    if (!mFullCharged && still && (mRestPercent < 0.0 || now - mStillSince >= REST_FOR_PERCENT_S)) {
         mRestPercent = voltPercent;
         mRestEnergyWh = mEnergyWh;
     }
