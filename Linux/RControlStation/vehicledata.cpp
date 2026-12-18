@@ -19,12 +19,14 @@ const double CHARGE_WINDOW_S = 60.0;
 const double CHARGE_SLOPE_V_PER_MIN = 0.05;
 // Fulladdat: stilla med laddarens toppspänning i FULL_HOLD_S. Då visas 100 % och räknas ner
 // med förbrukad energi, i stället för att hoppa ner till vilospänningens procent när
-// laddaren dras ur. LiFePO4: minst FULL_CELL_V per cell (laddarens underhållsladdning
-// 13,6 V per 12 V-batteri = 3,40 V; elverkets 30 A gav bara 3,35 V vid 20-30 %, och
-// elverkets "full" 54,2 V = 3,39 V räknas inte som fulladdat). Linjärt: FULL_PERCENT.
-const double FULL_CELL_V = 3.39;
+// laddaren dras ur. LiFePO4: minst FULL_CELL_V per cell. Laddarens underhållsladdning är
+// 13,6 V per 12 V-batteri = 3,40 V. Elverket trappar ned strömmen de sista 0,6 V före
+// `full` 54,2 V och stannar där: 54,1 V (3,38 V) nås först när strömmen fallit till ca 6 A,
+// alltså nästan fullt. Elverkets 30 A gav bara 53,6-53,7 V (3,35 V) vid 20-30 %.
+// Linjärt batteri: FULL_PERCENT.
+const double FULL_CELL_V = 3.38;
 const double FULL_PERCENT = 99.0;
-const double FULL_HOLD_S = 120.0;
+const double FULL_HOLD_S = 60.0;
 // Fulladdningen släpps när den nedräknade procenten kommit hit (därunder gäller
 // vilospänningen igen) eller om vilospänningen säger så här mycket mindre (fel antagande).
 const double FULL_RELEASE_PERCENT = 90.0;
@@ -192,7 +194,11 @@ void VehicleData::packetReceived(quint8 id, quint8 cmd, const QByteArray &pkt)
             qint16 duty1000 = qFromBigEndian<qint16>(e + 9);
             if (age < VESC_FRESH_MS) {
                 fresh++;
-                power += std::fabs((cur10 / 10.0) * (duty1000 / 1000.0)) * vin;
+                // Med tecken (2026-12-18): motorström × duty är batteriströmmen, positiv
+                // när motorn drar och negativ när den bromsar/laddar. Förut med belopp, så
+                // elverkets Maxim+ (bromsar 30 A in i batteriet) räknades som förbrukning:
+                // procenten sjönk medan elverket laddade och roboten räknades inte som stilla.
+                power += (cur10 / 10.0) * (duty1000 / 1000.0) * vin;
             }
         }
         mPowerW = power;
@@ -286,6 +292,9 @@ void VehicleData::tick(bool connected)
     mLastTick = now;
 
     bool still = speed < STILL_SPEED_MS && power < STILL_POWER_W;
+    // Vila = stilla och ingen ström alls. Laddar elverket (negativ effekt) räknas
+    // energin in i stället för att procenten tas ur den uppdrivna laddspänningen.
+    bool idle = still && power > -STILL_POWER_W;
     if (still) {
         if (mStillSince < 0.0) {
             mStillSince = now;
@@ -320,12 +329,12 @@ void VehicleData::tick(bool connected)
     if (mFullCharged && mRestPercent >= 0.0) {
         double counted = mRestPercent - (mEnergyWh - mRestEnergyWh) / mCfg.capacityWh * 100.0;
         if (counted <= FULL_RELEASE_PERCENT
-                || (still && now - mStillSince >= REST_FOR_PERCENT_S
+                || (idle && now - mStillSince >= REST_FOR_PERCENT_S
                     && voltPercent < counted - FULL_DISAGREE_PERCENT)) {
             mFullCharged = false;
         }
     }
-    if (!mFullCharged && still && (mRestPercent < 0.0 || now - mStillSince >= REST_FOR_PERCENT_S)) {
+    if (!mFullCharged && idle && (mRestPercent < 0.0 || now - mStillSince >= REST_FOR_PERCENT_S)) {
         mRestPercent = voltPercent;
         mRestEnergyWh = mEnergyWh;
     }

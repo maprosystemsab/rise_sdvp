@@ -4,7 +4,8 @@
  * lutning och kurs, felkoder i klartext och en körlogg (CSV) på den här datorn.
  *
  * - Spänning, fart, temperatur, felkod, roll/pitch/yaw: styrkortets CMD_GET_STATE.
- * - Effekt (för räckvidden): CMD_GET_VESC_STATUS (140), motorström × duty × spänning.
+ * - Effekt: CMD_GET_VESC_STATUS (140), motorström × duty × spänning med tecken (negativ =
+ *   elverket laddar; då räknas energin in i procenten).
  * - Styrvinkel: terminalkommandot "vinkel" (RobAnt-firmware). Svaret visas inte i
  *   terminalen när det är statusrutan som frågat (hideAnglePrint).
  * - Batteriet: ställs in per maskin (knappen Batteri och fordon i statusrutan), samma
