@@ -22,7 +22,17 @@
            bromsströmmen i motorn = ladd / (duty · verk), högst `laddmax`; hörs Maxim+
            batteriström (STATUS 4) rättas den långsamt mot uppmätt ström, högst ±GEN_KORR_MAX_A)
 	        -> annars PAUS och nytt försök, högst `forsok` gånger -> FEL
-	  LADDAR -> stopp / batteriet fullt / tjuvstopp / övervarv -> STOPPAR -> AV (eller FEL)
+	  LADDAR -> stopp / laddmålet nått / batteriet fullt / tjuvstopp / övervarv -> STOPPAR -> AV (eller FEL)
+
+	Laddmålet (31.7, `mal`, standard 75 %): elverket ska inte ladda batteriet fullt (bara den riktiga
+	laddaren balanserar; Jonte 18/12: "max 70-80 %"). Spänningen under laddning säger inget om
+	laddningen (53,6-53,7 V redan vid 20-30 % med 30 A, prov 2/12), så målet räknas i Ah:
+	  - vid start uppskattas procenten ur vilospänningen (högsta spänningen de senaste 60 s innan
+	    start, eftersom last bara kan sänka den) med LiFePO4-tabellen (16 celler);
+	  - under LADDAR räknas laddningen in (Maxim+ batteriström STATUS 4, annars |motorström|·duty·verk);
+	  - start + laddat/`kapacitet` når `mal` -> STOPPAR. `full` (spänningen) ligger kvar som reserv.
+	Kör roboten medan elverket laddar går en del av strömmen till drivningen och batteriet får mindre
+	än räknat: då stannar elverket tidigare, aldrig senare. Start över målet vägras (`gen mal 0` = av).
 
 	Säkerhet:
 	  - stoppkabeln är jordad i alla lägen utom VEVAR/KOLLAR/PAUS/LADDAR;
@@ -133,6 +143,16 @@ static float m_vin_forra = 0.0f;		// för spänningshoppet
 static float m_start_v = 49.5f;		// automatiken: starta under denna spänning (0 = av); 4 × 12 V LiFePO4 ≈ 20 %
 #define GEN_AUTO_LAG_MS		30000	// spänningen ska ha legat under startspanning så här länge (inte en spik vid gaspådrag)
 static float m_tapp_s = 120.0f;		// stoppa efter så lång tid utan förarkommandon (0 = av)
+// 31.7: laddmålet (se överst). 0 = av (då styr bara `full`).
+static float m_mal_pct = 75.0f;
+static float m_kap_ah = 80.0f;			// 4096 Wh / 51,2 V (4 × 12 V 80 Ah LiFePO4 i serie)
+#define GEN_MAL_MIN_PCT		20.0f	// lägsta mål som går att ställa in (utom 0 = av)
+#define GEN_CELLER			16
+#define GEN_VILA_FONSTER	60		// sekunder bakåt för vilospänningen
+static float m_vila_max[GEN_VILA_FONSTER];	// högsta spänningen per sekund (ringbuffert, 0 = ingen)
+static int   m_vila_idx = 0;
+static float m_start_pct = -1.0f;	// uppskattad procent vid start (-1 = okänd)
+static float m_laddat_ah = 0.0f;	// laddat sedan start
 
 static volatile GEN_LAGE m_lage = GEN_AV;
 static volatile GEN_FEL m_fel = GEN_FEL_INGET;
@@ -208,12 +228,83 @@ static uint32_t ms_sedan(systime_t t) {
 	return (uint32_t)(chVTTimeElapsedSinceX(t) / (systime_t)(CH_CFG_ST_FREQUENCY / 1000));
 }
 
+/**
+ * 31.7: LiFePO4 vilospänning per cell -> procent (samma tabell som RCS och robotd).
+ */
+static float soc_ur_spanning(float pack_v) {
+	static const float t[][2] = {
+		{2.50f, 0.0f}, {3.00f, 10.0f}, {3.20f, 20.0f}, {3.22f, 30.0f}, {3.25f, 40.0f}, {3.26f, 50.0f},
+		{3.27f, 60.0f}, {3.285f, 70.0f}, {3.30f, 80.0f}, {3.325f, 90.0f}, {3.35f, 99.0f}, {3.40f, 100.0f},
+	};
+	const int n = sizeof(t) / sizeof(t[0]);
+	float c = pack_v / (float)GEN_CELLER;
+	if (c <= t[0][0]) {
+		return 0.0f;
+	}
+	for (int i = 1;i < n;i++) {
+		if (c <= t[i][0]) {
+			return t[i - 1][1] + (t[i][1] - t[i - 1][1]) * (c - t[i - 1][0]) / (t[i][0] - t[i - 1][0]);
+		}
+	}
+	return 100.0f;
+}
+
+/** 31.7: vilospänningen = högsta färska spänningen de senaste GEN_VILA_FONSTER s (0 = ingen). */
+static float vilospanning(void) {
+	float v = 0.0f;
+	for (int i = 0;i < GEN_VILA_FONSTER;i++) {
+		if (m_vila_max[i] > v) {
+			v = m_vila_max[i];
+		}
+	}
+	if (v < 1.0f && m_vin_ok) {
+		v = m_vin;
+	}
+	return v;
+}
+
+/** 31.7: uppskattad procent nu (start + laddat), -1 = okänd. */
+static float uppskattad_pct(void) {
+	if (m_start_pct < 0.0f) {
+		return -1.0f;
+	}
+	float k = m_kap_ah > 1.0f ? m_kap_ah : 1.0f;
+	return m_start_pct + 100.0f * m_laddat_ah / k;
+}
+
+/**
+ * 31.7: inför en ny laddning: uppskatta procenten ur vilospänningen. false = redan vid/över
+ * laddmålet (starten vägras). Anropas av tråden precis innan VEVAR/LADDAR.
+ */
+static bool ny_laddning(void) {
+	float v = vilospanning();
+	m_laddat_ah = 0.0f;
+	m_start_pct = v > 1.0f ? soc_ur_spanning(v) : -1.0f;
+	if (m_mal_pct < 0.5f) {
+		return true;
+	}
+	if (m_start_pct < 0.0f) {
+		commands_printf("Elverk: vilospanningen okand, laddmalet galler inte (bara full %.1f V)", (double)m_full_v);
+		return true;
+	}
+	if (m_start_pct >= m_mal_pct) {
+		commands_printf("Elverk: batteriet ca %.0f %% (vila %.1f V), redan vid laddmalet %.0f %%: startar inte "
+				"(gen mal 0 = ladda anda)", (double)m_start_pct, (double)v, (double)m_mal_pct);
+		m_start_pct = -1.0f;
+		return false;
+	}
+	commands_printf("Elverk: batteriet ca %.0f %% (vila %.1f V), laddar till %.0f %% (ca %.0f Ah)",
+			(double)m_start_pct, (double)v, (double)m_mal_pct,
+			(double)((m_mal_pct - m_start_pct) * m_kap_ah / 100.0f));
+	return true;
+}
+
 static float sek_i_lage(void) {
 	return (float)ms_sedan(m_lage_tid) / 1000.0f;
 }
 
 static void skicka_status(void) {
-	unsigned char buf[24];
+	unsigned char buf[32];
 	int len = generator_status_paket(buf, (unsigned char)main_id);
 	commands_send_packet(buf, len);
 }
@@ -455,6 +546,7 @@ void generator_hoppa_uppvarmning(void) {
  * [id][CMD_GENERATOR][läge u8][fel u8][varv/min i16][ström A*10 i16]
  * [batteri V*10 u16][försök u8][auto u8][laddström A*10 u16][status ok u8]
  * 30.31: [uppvärmningsfas u8: 0 ingen, 1 värmer utan laddning, 2 mjukladdning][kvar s u16]
+ * 31.7: [uppskattad procent u8, 255 okänd][laddmål procent u8, 0 av]
  */
 int generator_status_paket(unsigned char *buf, unsigned char id_ret) {
 	int32_t ind = 0;
@@ -472,6 +564,10 @@ int generator_status_paket(unsigned char *buf, unsigned char id_ret) {
 	float kvar = 0.0f;
 	buf[ind++] = (uint8_t)varm_fas(&kvar);
 	buffer_append_uint16(buf, (uint16_t)kvar, &ind);
+	// 31.7: [uppskattad procent u8, 255 = okänd][laddmål procent u8, 0 = av]
+	float u = uppskattad_pct();
+	buf[ind++] = u < 0.0f ? 255 : (uint8_t)(u > 100.0f ? 100.0f : u + 0.5f);
+	buf[ind++] = (uint8_t)(m_mal_pct + 0.5f);
 	return ind;
 }
 
@@ -489,7 +585,8 @@ void generator_init(void) {
 			"  varmvila MIN (ingen laddning forst, Hondan varmer), varmtid MIN, varmladd A (sedan lag laddstrom);\n"
 			"    varmvila 0 + varmtid 0 = sommar,\n"
 			"  tak X (drivningens duty-faktor under drift), full V, trappa V (nedtrappning fore full),\n"
-			"  maxspanning V (overspanningsfel), startspanning V, tapp S\n"
+			"  maxspanning V (overspanningsfel), startspanning V, tapp S,\n"
+			"  mal PROCENT (laddmal, raknat i Ah fran vilospanningen; 0 = av, bara full), kapacitet AH\n"
 			"  (installningarna nollstalls vid omstart)",
 			"[start|stopp|auto pa|av|NAMN VARDE]",
 			terminal_gen);
@@ -506,10 +603,22 @@ static THD_FUNCTION(gen_thread, arg) {
 	bool lag_varv = false;
 	systime_t kontakt_tapp = 0;
 	bool hade_kontakt = true;
+	systime_t vila_tid = chVTGetSystemTimeX();	// 31.7: vilospänningens sekundfönster
+	systime_t ah_tid = chVTGetSystemTimeX();	// 31.7: Ah-räkningen
 
 	for (;;) {
 		chThdSleepMilliseconds(GEN_PERIOD_MS);
 		las_status();
+
+		// 31.7: vilospänningen: högsta färska spänningen per sekund när elverket står
+		if (ms_sedan(vila_tid) >= 1000) {
+			vila_tid = chVTGetSystemTimeX();
+			m_vila_idx = (m_vila_idx + 1) % GEN_VILA_FONSTER;
+			m_vila_max[m_vila_idx] = 0.0f;
+		}
+		if (m_vin_ok && (m_lage == GEN_AV || m_lage == GEN_STOPPAD_FEL) && m_vin > m_vila_max[m_vila_idx]) {
+			m_vila_max[m_vila_idx] = m_vin;
+		}
 
 		// Kommandon. Nödstoppet först.
 		if (m_start_avbruten) {
@@ -549,6 +658,8 @@ static THD_FUNCTION(gen_thread, arg) {
 					commands_printf("Elverk: batterispanningen %.1f V %s", (double)m_vin,
 							m_vin_farsk ? "ar orimlig (40-58 V)" : "hors inte (STATUS 5 pa i Maxim+?)");
 					satt_fel(GEN_FEL_SPANNING);
+				} else if (!ny_laddning()) {
+					// redan vid laddmålet (meddelat), stå kvar
 				} else if (m_varv > m_gaarvarv) {
 					m_forsok_nr = 0;
 					satt_lage(GEN_LADDAR);	// den går redan (startad för hand)
@@ -575,8 +686,10 @@ static THD_FUNCTION(gen_thread, arg) {
 			auto_under = false;
 			commands_printf("Elverk: automatisk start (%.1f V < %.1f V)",
 					(double)m_vin, (double)m_start_v);
-			m_forsok_nr = 1;
-			satt_lage(GEN_VEVAR);
+			if (ny_laddning()) {
+				m_forsok_nr = 1;
+				satt_lage(GEN_VEVAR);
+			}
 		}
 
 		// Kontakt med föraren (inte i automatiken: där ska den gå obemannad)
@@ -620,6 +733,19 @@ static THD_FUNCTION(gen_thread, arg) {
 			commands_printf("Elverk: batterispanningen %.1f V %s, slapper", (double)m_vin,
 					m_vin_farsk ? "ar orimlig (40-58 V)" : "hors inte langre (STATUS 5)");
 			satt_fel(GEN_FEL_SPANNING);
+		}
+
+		// 31.7: laddad mängd (Ah) in i batteriet, bara under LADDAR
+		{
+			float dt_s = (float)ms_sedan(ah_tid) / 1000.0f;
+			ah_tid = chVTGetSystemTimeX();
+			if (m_lage == GEN_LADDAR && m_status_ok && dt_s < 1.0f) {
+				float i = m_batt_ok ? m_batt_a :
+						(m_strom < 0.0f ? -m_strom * m_duty * (m_verk > 0.5f ? m_verk : 0.5f) : 0.0f);
+				if (i > 0.0f) {
+					m_laddat_ah += i * dt_s / 3600.0f;
+				}
+			}
 		}
 
 		float t = sek_i_lage();
@@ -757,6 +883,16 @@ static THD_FUNCTION(gen_thread, arg) {
 				commands_printf("Elverk: batteriet fullt (%.1f V > %.1f V), stoppar",
 						(double)m_vin, (double)m_full_v);
 				satt_lage(GEN_STOPPAR);
+				break;
+			}
+			// 31.7: laddmålet
+			{
+				float u = uppskattad_pct();
+				if (m_mal_pct > 0.5f && u >= 0.0f && u >= m_mal_pct) {
+					commands_printf("Elverk: laddmalet natt (ca %.0f %%, %.1f Ah laddat), stoppar",
+							(double)u, (double)m_laddat_ah);
+					satt_lage(GEN_STOPPAR);
+				}
 			}
 		} break;
 
@@ -804,6 +940,9 @@ static const char *installningar_fel(void) {
 	if (m_full_v > 0.0f && m_full_v >= m_maxspanning_v) {
 		return "full maste vara under maxspanning";
 	}
+	if (m_mal_pct > 0.0f && m_mal_pct < GEN_MAL_MIN_PCT) {
+		return "mal maste vara 0 (av) eller minst 20 %";
+	}
 	if (m_start_v > 0.0f && m_full_v > 0.0f && m_start_v >= m_full_v) {
 		return "startspanning maste vara under full (annars startar och stannar den om och om igen)";
 	}
@@ -842,6 +981,8 @@ static void terminal_gen(int argc, const char **argv) {
 		{"maxspanning", &m_maxspanning_v, GEN_VIN_MIN_V, GEN_VIN_MAX_V},	// 30.32: kan inte stängas av
 		{"startspanning", &m_start_v, 0.0f, GEN_VIN_MAX_V},
 		{"tapp", &m_tapp_s, 0.0f, 3600.0f},
+		{"mal", &m_mal_pct, 0.0f, 95.0f},
+		{"kapacitet", &m_kap_ah, 10.0f, 1000.0f},
 	};
 	const int n = sizeof(p) / sizeof(p[0]);
 
@@ -908,6 +1049,18 @@ static void terminal_gen(int argc, const char **argv) {
 		} else if (fas == 2) {
 			commands_printf("  Varmladdning: %.1f A, %.0f min kvar (gen hoppa = full laddning nu)",
 					(double)fminf(m_varm_a, m_ladd_a), (double)(kvar / 60.0f));
+		}
+	}
+	{
+		float u = uppskattad_pct();
+		if (m_mal_pct < 0.5f) {
+			commands_printf("  Laddmal: av (bara full %.1f V)", (double)m_full_v);
+		} else if (u >= 0.0f) {
+			commands_printf("  Laddmal %.0f %%: batteriet ca %.0f %% (start %.0f %% + %.1f Ah)",
+					(double)m_mal_pct, (double)u, (double)m_start_pct, (double)m_laddat_ah);
+		} else {
+			commands_printf("  Laddmal %.0f %%, vila nu %.1f V = ca %.0f %%", (double)m_mal_pct,
+					(double)vilospanning(), (double)soc_ur_spanning(vilospanning()));
 		}
 	}
 	for (int i = 0;i < n;i++) {

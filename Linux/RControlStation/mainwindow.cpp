@@ -386,6 +386,7 @@ MainWindow::MainWindow(QWidget *parent) :
     mSupportedFirmwares.append(qMakePair(31, 4)); // + autopilotens gas till maskinens egna drivmotorer (aktivitet 10)
     mSupportedFirmwares.append(qMakePair(31, 5)); // + nödstoppsspärren släpps bara av ÅTERSTÄLL (76), heartbeat 0,5-3 s, IWDG
     mSupportedFirmwares.append(qMakePair(31, 6)); // + elverket: första startförsöket vevar längre (vevtid1 6 s)
+    mSupportedFirmwares.append(qMakePair(31, 7)); // + elverkets laddmål (gen mal 75 %, räknat i Ah)
 
     ui->mapStreamNmeaFollowBox->setChecked(true);
 
@@ -6604,6 +6605,16 @@ void MainWindow::genVisa(const QByteArray &pkt)
     }
     if (lage == 1 || lage == 2 || lage == 3) {
         t += QString(" (försök %1)").arg(forsok);
+    }
+    // 31.7: [uppskattad procent, 255 okänd][laddmål procent, 0 av] sist (äldre firmware: saknas)
+    if (pkt.size() >= 20 && lage >= 1 && lage <= 4) {
+        const int upp = (quint8)pkt[18];
+        const int mal = (quint8)pkt[19];
+        if (mal > 0 && upp <= 100) {
+            t += QString("<br>Batteriet ca %1 %, laddar till %2 %").arg(upp).arg(mal);
+        } else if (mal > 0) {
+            t += QString("<br>Laddar till %1 %").arg(mal);
+        }
     }
     if (lage == 6 && fel >= 1 && fel <= 11) {
         t = QString("<b style='color:#c62828'>FEL: %1</b>").arg(felText[fel]);

@@ -35,7 +35,7 @@ static void kor(float sek){ steg_kvar=(int)(sek*50+0.5f); if(!setjmp(jb)) gen_th
 static void varv(void){ steg_kvar=2; if(!setjmp(jb)) gen_thread(0); }
 static float batt(void){ return cmd_brake*st.duty*sim_verk; }  // laddström in i batteriet i modellen
 static void rapport(const char*t){ printf("  => %s: lage=%s fel=%s rpm=%.0f kill_oppen=%d gar=%d\n",t,lage_namn(m_lage),fel_namn(m_fel),rpm,kill_open,gar); }
-static void nollstall(void){ m_lage=GEN_AV; m_fel=GEN_FEL_INGET; rpm=0; gar=false; kan_tanda=true; tand_krav=0.4f; can_tyst=false; tyst5=false; rela_fast=false; sim_R=0; st.v_in=51; m_auto=false; sim_timeout=false; m_vill_start=m_vill_stopp=false; kor(0.5);}
+static void nollstall(void){ m_lage=GEN_AV; m_fel=GEN_FEL_INGET; rpm=0; gar=false; kan_tanda=true; tand_krav=0.4f; can_tyst=false; tyst5=false; rela_fast=false; sim_R=0; st.v_in=51; m_auto=false; sim_timeout=false; m_vill_start=m_vill_stopp=false; memset(m_vila_max,0,sizeof(m_vila_max)); kor(0.5);}
 int main(void){
   int fel=0; const float ladd_std=m_ladd_a, full_std=m_full_v, trappa_std=m_trappa_v;
   printf("TEST 0: grundvärden (31.3): full 54,2 V, nedtrappning 0,6 V, laddström 30 A, körtak 0,75\n");
@@ -66,7 +66,7 @@ int main(void){
   generator_stopp(); kor(6); m_varm_min=0; m_varm_vila_min=0; nollstall(); generator_start(); kor(22); printf("    varmtid 0 (sommar): batteriström efter 22 s = %.1f A\n", batt()); if(fabsf(batt()-m_ladd_a)>0.05f) fel++;
   m_ladd_a=60; kor(5); /* 31.2: från 30 A tar rampen (2 A/s) längre tid upp till taket än från 35 A */ printf("    ladd 60: motor %.1f A (tak laddmax %.0f)\n", cmd_brake, m_laddmax_a); if(fabsf(cmd_brake-m_laddmax_a)>0.05f) fel++; m_ladd_a=ladd_std; generator_stopp(); kor(6); m_varm_min=5; m_varm_vila_min=5;
   printf("TEST 9b: hoppa över uppvärmningen (sommar) och fasen i statuspaketet\n"); nollstall(); generator_start(); kor(8);
-  { unsigned char b[64]; int n=generator_status_paket(b,1); printf("    paket %d byte, fas %d, kvar %d s\n", n, b[15], (b[16]<<8)|b[17]); if(n!=18||b[15]!=1||((b[16]<<8)|b[17])<200) fel++; }
+  { unsigned char b[64]; int n=generator_status_paket(b,1); printf("    paket %d byte, fas %d, kvar %d s\n", n, b[15], (b[16]<<8)|b[17]); if(n!=20||b[15]!=1||((b[16]<<8)|b[17])<200) fel++; }
   generator_hoppa_uppvarmning(); kor(1); printf("    1 s efter hoppa: batteriström = %.1f A (rampar 2 A/s, inget hopp)\n", batt()); if(batt()>2.0f*1.0f+0.3f) fel++;
   kor(18); printf("    19 s efter hoppa: batteriström = %.1f A\n", batt()); if(fabsf(batt()-m_ladd_a)>0.05f) fel++;
   { unsigned char b[64]; generator_status_paket(b,1); if(b[15]!=0) fel++; }
@@ -175,5 +175,47 @@ int main(void){
   rapport("start 429,5 s efter nödstopp"); if(sim_antal_vagras!=0||m_lage==GEN_AV) fel++; generator_stopp(); kor(6);
   nollstall(); m_tapp_s=600; generator_start(); kor(25); sim_timeout=true; kor(590); if(m_lage!=GEN_LADDAR) fel++; generator_stopp(); kor(6); nollstall(); m_tapp_s=600; generator_start(); kor(25); sim_timeout=true; kor(615); rapport("tapp 600 s (en körning)"); if(m_fel!=GEN_FEL_INGEN_KONTAKT||gar) fel++;
   m_tapp_s=120; sim_timeout=false; generator_stopp(); kor(1);
+
+  // ---------------- 31.7 ----------------
+  printf("TEST 24 (31.7): laddmålet 75 %%: start vid vila 51,0 V (ca 19 %%), STATUS 4 hörs, stannar vid 75 %%\n");
+  if(m_mal_pct!=75.0f||m_kap_ah!=80.0f){ printf("    FEL grundvärden mal %.0f kapacitet %.0f\n", m_mal_pct, m_kap_ah); fel++; }
+  nollstall(); m_varm_vila_min=0; m_varm_min=0; sim_status4=true; sim_verk=0.87f; st.v_in=51.0f; kor(2);
+  generator_start(); kor(1); { int s=1; while(m_lage!=GEN_AV && s<3*3600){ kor(10); s+=10; }
+    printf("    stannade efter %.0f min: läge %s, laddat %.1f Ah, uppskattat %.1f %% (start %.1f %%)\n", s/60.0, lage_namn(m_lage), m_laddat_ah, uppskattad_pct(), m_start_pct);
+    float vant_ah=(75.0f-soc_ur_spanning(51.0f))*0.8f;
+    if(m_lage!=GEN_AV||m_fel!=GEN_FEL_INGET||fabsf(m_laddat_ah-vant_ah)>0.3f||s<80*60||s>100*60) fel++; }
+  { unsigned char b[64]; int n=generator_status_paket(b,1); printf("    statuspaket: %d byte, uppskattat %d %%, mål %d %%\n", n, b[18], b[19]); if(n!=20||b[18]!=75||b[19]!=75) fel++; }
+
+  printf("TEST 24b: utan STATUS 4 räknas laddningen ur motorströmmen (|A|·duty·verk)\n");
+  nollstall(); m_varm_vila_min=0; m_varm_min=0; sim_status4=false; st.rx_time_4=0; m_batt_ok=false; st.v_in=52.0f; kor(2);
+  generator_start(); kor(1); { int s=1; while(m_lage!=GEN_AV && s<3*3600){ kor(10); s+=10; }
+    float vant_ah=(75.0f-soc_ur_spanning(52.0f))*0.8f;
+    printf("    start %.0f %%, stannade efter %.0f min, laddat %.1f Ah (väntat %.1f)\n", soc_ur_spanning(52.0f), s/60.0, m_laddat_ah, vant_ah);
+    if(m_lage!=GEN_AV||fabsf(m_laddat_ah-vant_ah)>0.3f) fel++; }
+
+  printf("TEST 24c: spänningsdipp vid start (roboten körde): procenten tas ur högsta spänningen senaste minuten\n");
+  nollstall(); st.v_in=52.0f; kor(40); st.v_in=49.0f; kor(10); generator_start(); kor(1);
+  printf("    vila 52,0 V, nu 49,0 V: start %.1f %% (52,0 V = %.1f %%, 49,0 V = %.1f %%)\n", m_start_pct, soc_ur_spanning(52.0f), soc_ur_spanning(49.0f));
+  if(fabsf(m_start_pct-soc_ur_spanning(52.0f))>0.1f) fel++; generator_stopp(); kor(6);
+  nollstall(); st.v_in=52.0f; kor(40); st.v_in=49.0f; kor(65); generator_start(); kor(1);
+  printf("    efter 65 s på 49,0 V: start %.1f %%\n", m_start_pct); if(fabsf(m_start_pct-soc_ur_spanning(49.0f))>0.1f) fel++; generator_stopp(); kor(6);
+
+  printf("TEST 24d: start över målet vägras (vila 53,0 V), gen mal 0 laddar ändå, automatiken startar inte heller\n");
+  nollstall(); st.v_in=53.0f; kor(2); generator_start(); kor(2); rapport("start vid 53,0 V"); if(m_lage!=GEN_AV||kill_open) fel++;
+  m_mal_pct=0; generator_start(); kor(2); rapport("gen mal 0"); if(m_lage==GEN_AV) fel++; generator_stopp(); kor(6); m_mal_pct=75;
+  nollstall(); m_start_v=53.5f; st.v_in=53.0f; generator_auto(true); kor(35); rapport("auto vid 53,0 V, startspanning 53,5"); if(m_lage!=GEN_AV||kill_open) fel++; generator_auto(false); m_start_v=49.5f;
+
+  printf("TEST 24e: spänningen `full` stoppar fortfarande före målet (reserv)\n");
+  nollstall(); m_varm_vila_min=0; m_varm_min=0; st.v_in=50.0f; kor(2); generator_start(); kor(25); while(st.v_in<54.3f){ st.v_in+=0.1f; kor(0.2f); } kor(8);
+  rapport("54,3 V"); if(m_lage!=GEN_AV||m_fel!=GEN_FEL_INGET) fel++; st.v_in=51;
+
+  printf("TEST 24f: terminalen: gen mal 10 vägras, 80 och 0 går\n");
+  nollstall(); steg_kvar=1000000; sim_tyst=true;
+  { const char *a1[]={"gen","mal","10"}; terminal_gen(3,a1); if(m_mal_pct!=75.0f) fel++;
+    const char *a2[]={"gen","mal","80"}; terminal_gen(3,a2); if(m_mal_pct!=80.0f) fel++;
+    const char *a3[]={"gen","mal","0"}; terminal_gen(3,a3); if(m_mal_pct!=0.0f) fel++;
+    printf("    mal efter 10/80/0: %.0f\n", m_mal_pct); m_mal_pct=75; sim_tyst=false; }
+  sim_status4=false;
+
   printf("\n%s (%d fel)\n", fel?"MISSLYCKADES":"ALLA TESTER OK", fel); return fel;
 }
