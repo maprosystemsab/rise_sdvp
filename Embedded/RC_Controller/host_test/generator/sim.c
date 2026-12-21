@@ -14,6 +14,8 @@ static bool tyst5=false, rela_fast=false;
 static float sim_R=0, sim_ocv=51; // STATUS 5 tyst; reläet fastbränt (stoppkabeln jordas inte)
 // 31.7: en drivnings-VESC (ID 125) som drar sim_driv_a ur batteriet när sim_driv är på
 static can_status_msg drv={.id=125}; static bool sim_driv=false, sim_driv_status4=false; static float sim_driv_a=0;
+// 31.8: drivnings-VESC:ens CAN-status kan släpa efter verkligheten (sim_driv_lagg_ms)
+static float sim_driv_lagg_ms=0, sim_driv_rapp=0, sim_driv_mal=0; static systime_t sim_driv_byte=0; static float sim_v_extra=0;
 can_status_msg *comm_can_get_status_msg_id(int id){ if(id==125) return &drv; if(id!=GEN_VESC_ID) return 0; return &st; }
 can_status_msg *comm_can_get_status_msg_index(int i){ if(i==0) return &st; if(i==1) return &drv; return 0; }
 void comm_can_transmit_eid(uint32_t id,uint8_t*d,uint8_t l){ (void)l; int32_t i=0; float a=buffer_get_int32(d,&i)/1000.0f;
@@ -30,8 +32,10 @@ static void fysik(float dt){
   float k = gar?2.0f:3.0f; rpm += (mal-rpm)*k*dt; if(rpm<0)rpm=0;
   if(!can_tyst){ st.rx_time=sim_now; if(!tyst5) st.rx_time_5=sim_now; st.rpm=rpm*4.0f; st.current= gar? -cmd_brake : cmd_crank; st.duty= gar? 0.6f : 0.2f;
     if(sim_status4){ st.rx_time_4=sim_now; st.current_in= gar? -cmd_brake*st.duty*sim_verk : cmd_crank*st.duty/sim_verk; } }
-  if(sim_driv){ drv.rx_time=sim_now; drv.duty=0.8f; drv.current=sim_driv_a/drv.duty; if(sim_driv_status4){ drv.rx_time_4=sim_now; drv.current_in=sim_driv_a; } }
-  if(sim_R>0) st.v_in = sim_ocv + sim_R*((gar? cmd_brake*st.duty*sim_verk : 0.0f) - (sim_driv? sim_driv_a : 0.0f));
+  if(sim_driv_a!=sim_driv_mal){ sim_driv_mal=sim_driv_a; sim_driv_byte=sim_now; }
+  if(sim_now-sim_driv_byte >= (systime_t)(sim_driv_lagg_ms*SIM_TICK_PER_MS)) sim_driv_rapp=sim_driv_mal;
+  if(sim_driv){ drv.rx_time=sim_now; drv.duty=0.8f; drv.current=sim_driv_rapp/drv.duty; if(sim_driv_status4){ drv.rx_time_4=sim_now; drv.current_in=sim_driv_rapp; } }
+  if(sim_R>0) st.v_in = sim_ocv + sim_v_extra + sim_R*((gar? cmd_brake*st.duty*sim_verk : 0.0f) - (sim_driv? sim_driv_a : 0.0f));
 }
 void chThdSleepMilliseconds(int ms){ fysik(ms/1000.0f); sim_now+=ms*SIM_TICK_PER_MS; if(--steg_kvar<=0) longjmp(jb,1); }
 static void kor(float sek){ steg_kvar=(int)(sek*50+0.5f); if(!setjmp(jb)) gen_thread(0); }
@@ -39,7 +43,7 @@ static void kor(float sek){ steg_kvar=(int)(sek*50+0.5f); if(!setjmp(jb)) gen_th
 static void varv(void){ steg_kvar=2; if(!setjmp(jb)) gen_thread(0); }
 static float batt(void){ return cmd_brake*st.duty*sim_verk; }  // laddström in i batteriet i modellen
 static void rapport(const char*t){ printf("  => %s: lage=%s fel=%s rpm=%.0f kill_oppen=%d gar=%d\n",t,lage_namn(m_lage),fel_namn(m_fel),rpm,kill_open,gar); }
-static void nollstall(void){ m_lage=GEN_AV; m_fel=GEN_FEL_INGET; rpm=0; gar=false; kan_tanda=true; tand_krav=0.4f; can_tyst=false; tyst5=false; rela_fast=false; sim_R=0; st.v_in=51; m_auto=false; sim_timeout=false; m_vill_start=m_vill_stopp=false; memset(m_vila_max,0,sizeof(m_vila_max)); sim_driv=false; sim_driv_status4=false; drv.rx_time=0; drv.rx_time_4=0; kor(0.5);}
+static void nollstall(void){ m_lage=GEN_AV; m_fel=GEN_FEL_INGET; rpm=0; gar=false; kan_tanda=true; tand_krav=0.4f; can_tyst=false; tyst5=false; rela_fast=false; sim_R=0; st.v_in=51; m_auto=false; sim_timeout=false; m_vill_start=m_vill_stopp=false; memset(m_vila_max,0,sizeof(m_vila_max)); sim_driv=false; sim_driv_status4=false; sim_driv_lagg_ms=0; sim_driv_a=0; sim_driv_mal=0; sim_driv_rapp=0; sim_v_extra=0; drv.rx_time=0; drv.rx_time_4=0; kor(0.5);}
 int main(void){
   int fel=0; const float ladd_std=m_ladd_a, full_std=m_full_v, trappa_std=m_trappa_v;
   printf("TEST 0: grundvärden (31.3): full 54,2 V, nedtrappning 0,6 V, laddström 30 A, körtak 0,75\n");
@@ -77,7 +81,7 @@ int main(void){
   generator_stopp(); kor(6); generator_start(); kor(8); printf("    ny start: batteriström = %.1f A (uppvärmning igen)\n", batt()); if(fabsf(batt())>0.05f) fel++; generator_stopp(); kor(6);
   printf("TEST 10: överspänning (batteriet bortkopplat) släpper bromsen direkt\n"); nollstall(); m_varm_min=0; m_varm_vila_min=0; generator_start(); kor(8);
   for(int i=0;i<20;i++){ st.v_in+=0.4f; kor(0.04f); } rapport("59 V"); if(m_fel!=GEN_FEL_OVERSPANNING||cmd_brake!=0) fel++; st.v_in=51; generator_stopp(); kor(1);
-  printf("TEST 11: spänningshopp 50 -> 53 V släpper bromsen\n"); nollstall(); st.v_in=50; generator_start(); kor(8); st.v_in=53; kor(0.04f); rapport("hopp"); if(m_fel!=GEN_FEL_OVERSPANNING||cmd_brake!=0) fel++; st.v_in=51; generator_stopp(); kor(1);
+  printf("TEST 11: spänningshopp 50 -> 53 V utan att någon last försvann släpper bromsen (31.8: efter 0,2 s)\n"); nollstall(); st.v_in=50; generator_start(); kor(8); st.v_in=53; kor(0.04f); if(m_fel==GEN_FEL_OVERSPANNING) fel++; /* 31.8: väntar på lasten */ kor(0.26f); rapport("hopp (efter 0,3 s)"); if(m_fel!=GEN_FEL_OVERSPANNING||cmd_brake!=0) fel++; st.v_in=51; generator_stopp(); kor(1);
   printf("TEST 12: nedtrappning nära fullt (0,3 V under full)\n"); nollstall(); generator_start(); kor(25); while(st.v_in<m_full_v-0.35f){ st.v_in+=0.1f; kor(0.2f); } kor(6);
   float vant=m_ladd_a*(m_full_v-st.v_in)/m_trappa_v; printf("    batteriström vid %.1f V = %.1f A (väntat %.1f)\n", st.v_in, batt(), vant); if(fabsf(batt()-vant)>0.3f||m_lage!=GEN_LADDAR) fel++;
   st.v_in=51; generator_stopp(); kor(6); m_varm_min=5; m_varm_vila_min=5;
@@ -213,12 +217,13 @@ int main(void){
   nollstall(); m_varm_vila_min=0; m_varm_min=0; st.v_in=50.0f; kor(2); generator_start(); kor(25); while(st.v_in<54.3f){ st.v_in+=0.1f; kor(0.2f); } kor(8);
   rapport("54,3 V"); if(m_lage!=GEN_AV||m_fel!=GEN_FEL_INGET) fel++; st.v_in=51;
 
-  printf("TEST 24f: terminalen: gen mal 10 vägras, 80 och 0 går\n");
+  printf("TEST 24f: terminalen: gen mal 10 och 80 vägras (31.8: högst 75), 70 och 0 går\n");
   nollstall(); steg_kvar=1000000; sim_tyst=true;
   { const char *a1[]={"gen","mal","10"}; terminal_gen(3,a1); if(m_mal_pct!=75.0f) fel++;
-    const char *a2[]={"gen","mal","80"}; terminal_gen(3,a2); if(m_mal_pct!=80.0f) fel++;
+    const char *a2[]={"gen","mal","70"}; terminal_gen(3,a2); if(m_mal_pct!=70.0f) fel++;
+    const char *a4[]={"gen","mal","80"}; terminal_gen(3,a4); if(m_mal_pct!=70.0f) fel++;   /* 31.8: högst 75 % */
     const char *a3[]={"gen","mal","0"}; terminal_gen(3,a3); if(m_mal_pct!=0.0f) fel++;
-    printf("    mal efter 10/80/0: %.0f\n", m_mal_pct); m_mal_pct=75; sim_tyst=false; }
+    printf("    mal efter 10/70/80/0: %.0f\n", m_mal_pct); m_mal_pct=75; sim_tyst=false; }
   sim_status4=false;
 
   // ---------------- 31.7 ----------------
@@ -244,6 +249,29 @@ int main(void){
   nollstall(); m_inre_r=0; sim_R=0.065f; sim_ocv=52.0f; sim_driv=true; sim_driv_a=40.0f; kor(65); generator_start(); kor(2);
   printf("    start %.1f %% (okompenserat %.1f %%)\n", m_start_pct, soc_ur_spanning(52.0f-2.6f)); if(fabsf(m_start_pct-soc_ur_spanning(52.0f-2.6f))>1.0f) fel++;
   generator_stopp(); kor(8); m_inre_r=0.065f; sim_status4=false;
+
+  /* 31.8: överspänningsskyddet och last som försvinner */
+  { struct { const char *namn; float lagg_ms; float steg_a; int ska_losa; } f[] = {
+      {"26a: laddar 30 A, kör 40 A, spaken släpps tvärt (40 -> 0 A i ett varv)", 0, 40, 0},
+      {"26b: samma, drivningens CAN-status släpar 100 ms", 100, 40, 0},
+      {"26c: samma, 60 A tvärt (hopp 3,9 V)", 0, 60, 0},
+      {"26d: drivningens status släpar 400 ms (mer än väntan 200 ms): löser ut som förut", 400, 40, 1} };
+    for(unsigned k=0;k<sizeof f/sizeof f[0];k++){
+      printf("TEST %s\n", f[k].namn);
+      nollstall(); m_varm_vila_min=0; m_varm_min=0; m_mal_pct=0; sim_status4=true; sim_R=0.065f; sim_ocv=51.0f; sim_driv=true; sim_driv_a=f[k].steg_a; sim_driv_lagg_ms=f[k].lagg_ms;
+      generator_start(); kor(30); float v0=st.v_in; if(m_lage!=GEN_LADDAR){ printf("    laddar inte (%s)\n", lage_namn(m_lage)); fel++; continue; }
+      sim_driv_a=0; varv(); float v1=st.v_in; kor(1);
+      printf("    spänning %.2f -> %.2f V, läge %s fel %s\n", v0, v1, lage_namn(m_lage), fel_namn(m_fel));
+      int lost = m_fel==GEN_FEL_OVERSPANNING; if(lost!=f[k].ska_losa) fel++;
+      generator_stopp(); kor(8); m_mal_pct=75; } }
+  printf("TEST 26e: batteriet kopplas bort under laddning (+2,5 V utan att någon ström försvinner): löser ut inom 0,3 s\n");
+  nollstall(); m_varm_vila_min=0; m_varm_min=0; m_mal_pct=0; sim_status4=true; sim_R=0.065f; sim_ocv=51.0f; sim_driv=true; sim_driv_a=20.0f;
+  generator_start(); kor(30); sim_v_extra=2.5f; { int n=0; while(m_fel!=GEN_FEL_OVERSPANNING && n<50){ varv(); n++; }
+    printf("    löste ut efter %d varv (%d ms), läge %s\n", n, n*40, lage_namn(m_lage)); if(m_fel!=GEN_FEL_OVERSPANNING||n*40>300) fel++; }
+  printf("TEST 26f: spänningen över maxspanning 55 V: löser ut direkt, även om lasten försvinner samtidigt\n");
+  nollstall(); m_varm_vila_min=0; m_varm_min=0; m_mal_pct=0; sim_status4=true; sim_R=0.065f; sim_ocv=51.0f; sim_driv=true; sim_driv_a=40.0f;
+  generator_start(); kor(30); sim_v_extra=4.0f; sim_driv_a=0; varv(); printf("    v %.1f V, fel %s\n", st.v_in, fel_namn(m_fel)); if(m_fel!=GEN_FEL_OVERSPANNING) fel++;
+  m_mal_pct=75; sim_status4=false;
 
   printf("\n%s (%d fel)\n", fel?"MISSLYCKADES":"ALLA TESTER OK", fel); return fel;
 }

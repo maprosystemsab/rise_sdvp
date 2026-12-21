@@ -387,6 +387,7 @@ MainWindow::MainWindow(QWidget *parent) :
     mSupportedFirmwares.append(qMakePair(31, 5)); // + nödstoppsspärren släpps bara av ÅTERSTÄLL (76), heartbeat 0,5-3 s, IWDG
     mSupportedFirmwares.append(qMakePair(31, 6)); // + elverket: första startförsöket vevar längre (vevtid1 6 s)
     mSupportedFirmwares.append(qMakePair(31, 7)); // + elverkets laddmål (gen mal 75 %, räknat i Ah)
+    mSupportedFirmwares.append(qMakePair(31, 8)); // + överspänningsskyddet tål last som försvinner, mal högst 75 %
 
     ui->mapStreamNmeaFollowBox->setChecked(true);
 

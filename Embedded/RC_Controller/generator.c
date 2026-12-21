@@ -37,6 +37,9 @@
 	  - in i vilospänningen: vila = spänning + `inre` · ström (batteriets inre resistans, 0,065 Ω
 	    uppmätt 18/11), annars sänker lasten spänningen ca 2,5 V vid 40 A och procenten blir för låg;
 	  - bort från laddningen: batteriet får elverkets ström minus det drivningen tar (netto).
+	31.8: överspänningsskyddets hopp (2 V mellan två varv) räknar bort det som last som försvann
+	förklarar (`inre` · övriga strömmens minskning: släppt spak, länktapp, nödbroms) och väntar högst
+	0,2 s på att minskningen hörs på CAN. `maxspanning` löser ut direkt som förut. `mal` högst 75 %.
 
 	Säkerhet:
 	  - stoppkabeln är jordad i alla lägen utom VEVAR/KOLLAR/PAUS/LADDAR;
@@ -119,6 +122,7 @@ static float m_ladd_korr_a = 0.0f;
 static float m_laddmax_a = 70.0f;	// högsta bromsström i motorn (Maxim+ l_in_current_min är -60 A)
 #define GEN_LADD_MIN_DUTY	0.3f	// skydd mot division med ~0 när varvet faller
 #define GEN_VIN_HOPP_V		2.0f	// spänningen stiger mer än så mellan två varv i loopen: batteriet borta
+#define GEN_HOPP_VANTA_MS	200	// 31.8: så länge ett hopp får vänta på att lasten som försvann syns på CAN
 #define GEN_TRAPPA_MIN		0.15f	// minsta andel av laddströmmen i nedtrappningen (så att `full` nås)
 static float m_ladd_ramp_s = 3.0f;
 // Varmladdning: Hondans avgaser går (vintertid, flexslangen flyttad) genom en ljuddämpare
@@ -144,6 +148,9 @@ static float m_full_v = 54.2f;		// stoppa laddningen över denna spänning (0 = 
 static float m_trappa_v = 0.6f;
 static float m_maxspanning_v = 55.0f;	// över detta: släpp bromsen direkt och fel (batteriet bortkopplat?)
 static float m_vin_forra = 0.0f;		// för spänningshoppet
+static float m_ovriga_forra = 0.0f;		// 31.8: övriga VESC:ars ström förra varvet
+static systime_t m_hopp_sedan = 0;		// 31.8: ett ännu oförklarat hopp sågs då (0 = inget)
+static float m_hopp_bas_v = 0.0f, m_hopp_bas_a = 0.0f;	// 31.8: spänning och övrig ström före hoppet
 static float m_start_v = 49.5f;		// automatiken: starta under denna spänning (0 = av); 4 × 12 V LiFePO4 ≈ 20 %
 #define GEN_AUTO_LAG_MS		30000	// spänningen ska ha legat under startspanning så här länge (inte en spik vid gaspådrag)
 static float m_tapp_s = 120.0f;		// stoppa efter så lång tid utan förarkommandon (0 = av)
@@ -629,7 +636,7 @@ void generator_init(void) {
 			"    varmvila 0 + varmtid 0 = sommar,\n"
 			"  tak X (drivningens duty-faktor under drift), full V, trappa V (nedtrappning fore full),\n"
 			"  maxspanning V (overspanningsfel), startspanning V, tapp S,\n"
-			"  mal PROCENT (laddmal, raknat i Ah fran vilospanningen; 0 = av, bara full), kapacitet AH,\n"
+			"  mal PROCENT (laddmal 20-75 %, raknat i Ah fran vilospanningen; 0 = av, bara full), kapacitet AH,\n"
 			"  inre OHM (batteriets inre resistans for lastkompenseringen, 0 = av)\n"
 			"  (installningarna nollstalls vid omstart)",
 			"[start|stopp|auto pa|av|NAMN VARDE]",
@@ -764,16 +771,48 @@ static THD_FUNCTION(gen_thread, arg) {
 
 		// Överspänning: batteriet tar inte emot strömmen (BMS bröt, säkring, kabel).
 		// Maxim+ egen l_max_vin/l_battery_regen_cut är det snabba skyddet; detta är reserven.
-		if ((far_ga() || m_lage == GEN_STOPPAR) && m_status_ok && m_vin_farsk && m_vin > 1.0f) {
-			bool hopp = m_vin_forra > 1.0f && (m_vin - m_vin_forra) > GEN_VIN_HOPP_V;
-			if ((m_maxspanning_v > 1.0f && m_vin > m_maxspanning_v) || hopp) {
+		// 31.8: ett hopp förklaras av last som försvann (släppt spak, länktapp, nödbroms): spänningen
+		// stiger då inre_r · (övriga strömmens minskning) och stannar där. Hoppet får vänta högst
+		// GEN_HOPP_VANTA_MS på att den minskade strömmen hörs på CAN; det som inte förklaras löser ut.
+		// Ett riktigt avbrott (BMS) stiger vidare och tas av maxspanning direkt eller av hoppet efter väntan.
+		bool vakta = (far_ga() || m_lage == GEN_STOPPAR) && m_status_ok && m_vin_farsk && m_vin > 1.0f;
+		if (vakta) {
+			bool over_max = m_maxspanning_v > 1.0f && m_vin > m_maxspanning_v;
+			bool hopp = false;
+			if (m_hopp_sedan == 0 && m_vin_forra > 1.0f && (m_vin - m_vin_forra) > GEN_VIN_HOPP_V) {
+				m_hopp_sedan = chVTGetSystemTimeX();
+				if (m_hopp_sedan == 0) {
+					m_hopp_sedan = 1;
+				}
+				m_hopp_bas_v = m_vin_forra;
+				m_hopp_bas_a = m_ovriga_forra;
+			}
+			float forklarat = 0.0f;
+			if (m_hopp_sedan != 0) {
+				forklarat = m_inre_r * (m_hopp_bas_a - m_ovriga_a);
+				if (forklarat < 0.0f) {
+					forklarat = 0.0f;
+				} else if (forklarat > GEN_KOMP_MAX_V) {
+					forklarat = GEN_KOMP_MAX_V;
+				}
+				if ((m_vin - m_hopp_bas_v) - forklarat <= GEN_VIN_HOPP_V) {
+					m_hopp_sedan = 0;	// förklarat av lasten (eller övergående)
+				} else if (ms_sedan(m_hopp_sedan) >= GEN_HOPP_VANTA_MS) {
+					hopp = true;
+				}
+			}
+			if (over_max || hopp) {
 				slapp();
-				commands_printf("Elverk: OVERSPANNING %.1f V (forra %.1f V), slapper bromsen",
-						(double)m_vin, (double)m_vin_forra);
+				commands_printf("Elverk: OVERSPANNING %.1f V (fore %.1f V, lasten forklarar %.1f V), slapper bromsen",
+						(double)m_vin, (double)(m_hopp_sedan ? m_hopp_bas_v : m_vin_forra), (double)forklarat);
+				m_hopp_sedan = 0;
 				satt_fel(GEN_FEL_OVERSPANNING);
 			}
+		} else {
+			m_hopp_sedan = 0;
 		}
 		m_vin_forra = (m_status_ok && m_vin_farsk) ? m_vin : 0.0f;
+		m_ovriga_forra = m_ovriga_a;
 
 		// 30.32: utan färsk och rimlig batterispänning verkar varken `full`, nedtrappningen eller
 		// överspänningsskyddet: släpp och fel (gäller vevning och laddning; tyst CAN tas ovan).
@@ -1030,7 +1069,7 @@ static void terminal_gen(int argc, const char **argv) {
 		{"maxspanning", &m_maxspanning_v, GEN_VIN_MIN_V, GEN_VIN_MAX_V},	// 30.32: kan inte stängas av
 		{"startspanning", &m_start_v, 0.0f, GEN_VIN_MAX_V},
 		{"tapp", &m_tapp_s, 0.0f, 3600.0f},
-		{"mal", &m_mal_pct, 0.0f, 95.0f},
+		{"mal", &m_mal_pct, 0.0f, 75.0f},	// 31.8: högst 75 % (Jonte)
 		{"kapacitet", &m_kap_ah, 10.0f, 1000.0f},
 		{"inre", &m_inre_r, 0.0f, 0.3f},
 	};
