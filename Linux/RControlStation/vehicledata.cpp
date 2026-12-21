@@ -13,6 +13,7 @@ namespace {
 const int CMD_GET_VESC_STATUS = 140;
 const int VESC_ENTRY_LEN = 11;          // id(1) ålder ms(2) rpm(4) ström*10(2) duty*1000(2)
 const int VESC_FRESH_MS = 2000;
+const int GEN_VESC_ID = 105;           // Maxim+ (elverkets Goldenmotor) på CAN
 const double REST_FOR_PERCENT_S = 60.0; // stilla så länge -> ny procent ur spänningen
 const double REST_BEFORE_CHARGE_S = 90.0;
 const double CHARGE_WINDOW_S = 60.0;
@@ -205,7 +206,11 @@ void VehicleData::packetReceived(quint8 id, quint8 cmd, const QByteArray &pkt)
             if (age < VESC_FRESH_MS) {
                 fresh++;
                 // Belopp (med tecken prövades 2026-12-18, men Maxim+ gav plus när den
-                // laddade). Medan elverket går räknas effekten inte, se setGeneratorRunning.
+                // laddade). Maxim+ (elverkets VESC) räknas inte som förbrukning: dess
+                // laddeffekt kommer från setGeneratorRunning.
+                if (e[0] == GEN_VESC_ID) {
+                    continue;
+                }
                 power += std::fabs((cur10 / 10.0) * (duty1000 / 1000.0)) * vin;
             }
         }
@@ -297,10 +302,11 @@ void VehicleData::tick(bool connected)
     if (mLastTick >= 0.0) {
         double dt = now - mLastTick;
         if (dt > 0.0 && dt <= MAX_DT_S) {
+            // Körning medan elverket laddar (2026-12-21): batteriet får laddningen MINUS
+            // det drivningen tar, inte hela laddningen.
+            mEnergyWh += power * dt / 3600.0;
             if (gen) {
                 mEnergyWh -= mGenChargeW * dt / 3600.0;   // laddat: "förbrukat" minskar
-            } else {
-                mEnergyWh += power * dt / 3600.0;
             }
             mDistanceM += speed * dt;
         }
