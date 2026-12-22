@@ -16,6 +16,8 @@ static float sim_R=0, sim_ocv=51; // STATUS 5 tyst; reläet fastbränt (stoppkab
 static can_status_msg drv={.id=125}; static bool sim_driv=false, sim_driv_status4=false; static float sim_driv_a=0;
 // 31.8: drivnings-VESC:ens CAN-status kan släpa efter verkligheten (sim_driv_lagg_ms)
 static float sim_driv_lagg_ms=0, sim_driv_rapp=0, sim_driv_mal=0; static systime_t sim_driv_byte=0; static float sim_v_extra=0;
+// 31.9: spänningen (STATUS 5) kan höras senare än strömmen: sim_v_lagg varv à 20 ms. sim_plan körs varje varv.
+static int sim_v_lagg=0; static float sim_v_hist[32]; static unsigned sim_v_n=0; static float sim_v_max=0; static void (*sim_plan)(void)=0;
 can_status_msg *comm_can_get_status_msg_id(int id){ if(id==125) return &drv; if(id!=GEN_VESC_ID) return 0; return &st; }
 can_status_msg *comm_can_get_status_msg_index(int i){ if(i==0) return &st; if(i==1) return &drv; return 0; }
 void comm_can_transmit_eid(uint32_t id,uint8_t*d,uint8_t l){ (void)l; int32_t i=0; float a=buffer_get_int32(d,&i)/1000.0f;
@@ -36,14 +38,25 @@ static void fysik(float dt){
   if(sim_now-sim_driv_byte >= (systime_t)(sim_driv_lagg_ms*SIM_TICK_PER_MS)) sim_driv_rapp=sim_driv_mal;
   if(sim_driv){ drv.rx_time=sim_now; drv.duty=0.8f; drv.current=sim_driv_rapp/drv.duty; if(sim_driv_status4){ drv.rx_time_4=sim_now; drv.current_in=sim_driv_rapp; } }
   if(sim_R>0) st.v_in = sim_ocv + sim_v_extra + sim_R*((gar? cmd_brake*st.duty*sim_verk : 0.0f) - (sim_driv? sim_driv_a : 0.0f));
+  if(sim_R>0){ if(st.v_in>sim_v_max) sim_v_max=st.v_in; sim_v_hist[sim_v_n%32]=st.v_in; int l=sim_v_n<(unsigned)sim_v_lagg?(int)sim_v_n:sim_v_lagg; st.v_in=sim_v_hist[(sim_v_n-l)%32]; sim_v_n++; }
 }
-void chThdSleepMilliseconds(int ms){ fysik(ms/1000.0f); sim_now+=ms*SIM_TICK_PER_MS; if(--steg_kvar<=0) longjmp(jb,1); }
+void chThdSleepMilliseconds(int ms){ if(sim_plan) sim_plan(); fysik(ms/1000.0f); sim_now+=ms*SIM_TICK_PER_MS; if(--steg_kvar<=0) longjmp(jb,1); }
 static void kor(float sek){ steg_kvar=(int)(sek*50+0.5f); if(!setjmp(jb)) gen_thread(0); }
 // Ett varv i tråden (kor() börjar tråden om, och den sover först i varje varv)
 static void varv(void){ steg_kvar=2; if(!setjmp(jb)) gen_thread(0); }
 static float batt(void){ return cmd_brake*st.duty*sim_verk; }  // laddström in i batteriet i modellen
 static void rapport(const char*t){ printf("  => %s: lage=%s fel=%s rpm=%.0f kill_oppen=%d gar=%d\n",t,lage_namn(m_lage),fel_namn(m_fel),rpm,kill_open,gar); }
-static void nollstall(void){ m_lage=GEN_AV; m_fel=GEN_FEL_INGET; rpm=0; gar=false; kan_tanda=true; tand_krav=0.4f; can_tyst=false; tyst5=false; rela_fast=false; sim_R=0; st.v_in=51; m_auto=false; sim_timeout=false; m_vill_start=m_vill_stopp=false; memset(m_vila_max,0,sizeof(m_vila_max)); sim_driv=false; sim_driv_status4=false; sim_driv_lagg_ms=0; sim_driv_a=0; sim_driv_mal=0; sim_driv_rapp=0; sim_v_extra=0; drv.rx_time=0; drv.rx_time_4=0; kor(0.5);}
+static void nollstall(void){ m_lage=GEN_AV; m_fel=GEN_FEL_INGET; rpm=0; gar=false; kan_tanda=true; tand_krav=0.4f; can_tyst=false; tyst5=false; rela_fast=false; sim_R=0; st.v_in=51; m_auto=false; sim_timeout=false; m_vill_start=m_vill_stopp=false; memset(m_vila_max,0,sizeof(m_vila_max)); sim_driv=false; sim_driv_status4=false; sim_driv_lagg_ms=0; sim_driv_a=0; sim_driv_mal=0; sim_driv_rapp=0; sim_v_extra=0; sim_v_lagg=0; sim_v_n=0; sim_plan=0; drv.rx_time=0; drv.rx_time_4=0; kor(0.5);}
+// 31.9: laddning 30 A med 40 A drivning; lasten släpps efter pl_slapp ms och batteriet faller bort efter pl_bort ms (<0 = aldrig)
+static systime_t pl_t0=0, pl_fel=0; static int pl_slapp=-1, pl_bort=-1; static float pl_dv=2.5f;
+static void hopp_plan(void){ int ms=(int)((sim_now-pl_t0)/SIM_TICK_PER_MS);
+  if(pl_slapp>=0&&ms>=pl_slapp) sim_driv_a=0; if(pl_bort>=0&&ms>=pl_bort) sim_v_extra=pl_dv;
+  if(!pl_fel&&m_fel!=GEN_FEL_INGET) pl_fel=sim_now; }
+// Tid (ms) från batteribortfallet (utan bortfall: från lasten släpptes) till felet, -1 = inget fel
+static int hopp_prov(int v_lagg,int i_lagg_ms,int slapp_ms,int bort_ms){
+  nollstall(); m_varm_vila_min=0; m_varm_min=0; m_mal_pct=0; sim_status4=true; sim_R=0.065f; sim_ocv=49.5f; /* under maxspanning även efter bortfallet: det är hoppet som provas */ sim_driv=true; sim_driv_a=40.0f; sim_v_lagg=v_lagg; sim_driv_lagg_ms=i_lagg_ms;
+  generator_start(); kor(30); pl_t0=sim_now; pl_fel=0; pl_slapp=slapp_ms; pl_bort=bort_ms; sim_v_max=0; sim_plan=hopp_plan; kor(3); sim_plan=0;
+  return pl_fel? (int)((pl_fel-pl_t0)/SIM_TICK_PER_MS)-(bort_ms>=0?bort_ms:slapp_ms) : -1; }
 int main(void){
   int fel=0; const float ladd_std=m_ladd_a, full_std=m_full_v, trappa_std=m_trappa_v;
   printf("TEST 0: grundvärden (31.3): full 54,2 V, nedtrappning 0,6 V, laddström 30 A, körtak 0,75\n");
@@ -271,6 +284,12 @@ int main(void){
   printf("TEST 26f: spänningen över maxspanning 55 V: löser ut direkt, även om lasten försvinner samtidigt\n");
   nollstall(); m_varm_vila_min=0; m_varm_min=0; m_mal_pct=0; sim_status4=true; sim_R=0.065f; sim_ocv=51.0f; sim_driv=true; sim_driv_a=40.0f;
   generator_start(); kor(30); sim_v_extra=4.0f; sim_driv_a=0; varv(); printf("    v %.1f V, fel %s\n", st.v_in, fel_namn(m_fel)); if(m_fel!=GEN_FEL_OVERSPANNING) fel++;
+  printf("TEST 26g (31.9): 40 A släpps och den lägre strömmen hörs FÖRE spänningen (STATUS 5 senare): inget fel upp till 200 ms\n");
+  { const int v[]={0,1,2,3,9}; for(int i=0;i<5;i++){ int t=hopp_prov(v[i],0,100,-1); printf("    strömmen hörd %d varv före: %s\n", v[i], fel_namn(m_fel)); if(t!=-1||m_lage!=GEN_LADDAR) fel++; }
+    int t=hopp_prov(10,0,100,-1); printf("    strömmen hörd 10 varv före (utanför 200 ms): %s\n", fel_namn(m_fel)); if(t<0||m_fel!=GEN_FEL_OVERSPANNING) fel++; }
+  printf("TEST 26h (31.9): batteriet bort (+2,5 V) strax efter att 40 A släppts: löser ut inom 0,3 s oavsett eftersläpning\n");
+  { int varst=0, missar=0, n=0; for(int vl=0;vl<=5;vl++) for(int il=0;il<=100;il+=20) for(int d=0;d<=400;d+=20){ int t=hopp_prov(vl,il,100,100+d); n++; if(t<0) missar++; else if(t-vl*20>varst) varst=t-vl*20; }
+    printf("    %d fall, %d utan utlösning, längst %d ms efter att spänningen hördes\n", n, missar, varst); if(missar||varst>300) fel++; }
   m_mal_pct=75; sim_status4=false;
 
   printf("\n%s (%d fel)\n", fel?"MISSLYCKADES":"ALLA TESTER OK", fel); return fel;
