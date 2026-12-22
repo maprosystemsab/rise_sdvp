@@ -955,7 +955,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			buffer_append_int16(m_send_buffer, main_cfg_tmp.log_rate_hz, &send_index);
 			m_send_buffer[send_index++] = main_cfg_tmp.log_en;
 			strcpy((char*)(m_send_buffer + send_index), main_cfg_tmp.log_name);
-			send_index += strlen(main_config.log_name) + 1;
+			send_index += strlen(main_cfg_tmp.log_name) + 1;
 			m_send_buffer[send_index++] = main_cfg_tmp.log_mode_ext;
 			buffer_append_uint32(m_send_buffer, main_cfg_tmp.log_uart_baud, &send_index);
 
