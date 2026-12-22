@@ -269,7 +269,7 @@ static THD_FUNCTION(hydro_thread, arg) {
 			m_move_timeout_cnt = TIMEOUT_SECONDS_MOVE - 0.5;
 			m_move_front = HYDRAULIC_MOVE_STOP;
 			m_move_rear = HYDRAULIC_MOVE_STOP;
-			move_last_extra = HYDRAULIC_MOVE_STOP;
+			m_move_extra = HYDRAULIC_MOVE_STOP;	// förut move_last_extra: ventilen låg kvar
 		}
 
 		move_repeat_cnt++;
