@@ -106,6 +106,19 @@ CarClient::CarClient(QObject *parent) : QObject(parent)
     connect(mKursTimer, SIGNAL(timeout()), this, SLOT(kursTick()));
     mKursTimer->start(200);
 
+    // Livssignal till styrkortet varje sekund, även utan ansluten klient (firmware 31.9: elverket
+    // stoppas när Pi:n varit tyst i 5 s). Äldre firmware ignorerar kommandot.
+    QTimer *livTimer = new QTimer(this);
+    connect(livTimer, &QTimer::timeout, this, [this]() {
+        if (mSerialPort->isOpen()) {
+            QByteArray liv;
+            liv.append((char)255);
+            liv.append((char)153);    // CMD_PI_LIV
+            mPacketInterface->sendPacket(liv);
+        }
+    });
+    livTimer->start(1000);
+
     // Länkvakten mot RControlStation (se lankTick).
     mLankTimer = new QTimer(this);
     connect(mLankTimer, SIGNAL(timeout()), this, SLOT(lankTick()));

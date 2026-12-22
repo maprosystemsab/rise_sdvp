@@ -46,7 +46,7 @@ static void kor(float sek){ steg_kvar=(int)(sek*50+0.5f); if(!setjmp(jb)) gen_th
 static void varv(void){ steg_kvar=2; if(!setjmp(jb)) gen_thread(0); }
 static float batt(void){ return cmd_brake*st.duty*sim_verk; }  // laddström in i batteriet i modellen
 static void rapport(const char*t){ printf("  => %s: lage=%s fel=%s rpm=%.0f kill_oppen=%d gar=%d\n",t,lage_namn(m_lage),fel_namn(m_fel),rpm,kill_open,gar); }
-static void nollstall(void){ m_lage=GEN_AV; m_fel=GEN_FEL_INGET; rpm=0; gar=false; kan_tanda=true; tand_krav=0.4f; can_tyst=false; tyst5=false; rela_fast=false; sim_R=0; st.v_in=51; m_auto=false; sim_timeout=false; m_vill_start=m_vill_stopp=false; memset(m_vila_max,0,sizeof(m_vila_max)); sim_driv=false; sim_driv_status4=false; sim_driv_lagg_ms=0; sim_driv_a=0; sim_driv_mal=0; sim_driv_rapp=0; sim_v_extra=0; sim_v_lagg=0; sim_v_n=0; sim_plan=0; drv.rx_time=0; drv.rx_time_4=0; kor(0.5);}
+static void nollstall(void){ m_lage=GEN_AV; m_fel=GEN_FEL_INGET; rpm=0; gar=false; kan_tanda=true; tand_krav=0.4f; can_tyst=false; tyst5=false; rela_fast=false; sim_R=0; st.v_in=51; m_auto=false; sim_timeout=false; m_vill_start=m_vill_stopp=false; memset(m_vila_max,0,sizeof(m_vila_max)); sim_driv=false; sim_driv_status4=false; sim_driv_lagg_ms=0; sim_driv_a=0; sim_driv_mal=0; sim_driv_rapp=0; sim_v_extra=0; sim_v_lagg=0; sim_v_n=0; sim_plan=0; m_pi_vakt=m_pi_borta=false; drv.rx_time=0; drv.rx_time_4=0; kor(0.5);}
 // 31.9: laddning 30 A med 40 A drivning; lasten släpps efter pl_slapp ms och batteriet faller bort efter pl_bort ms (<0 = aldrig)
 static systime_t pl_t0=0, pl_fel=0; static int pl_slapp=-1, pl_bort=-1; static float pl_dv=2.5f;
 static void hopp_plan(void){ int ms=(int)((sim_now-pl_t0)/SIM_TICK_PER_MS);
@@ -57,6 +57,8 @@ static int hopp_prov(int v_lagg,int i_lagg_ms,int slapp_ms,int bort_ms){
   nollstall(); m_varm_vila_min=0; m_varm_min=0; m_mal_pct=0; sim_status4=true; sim_R=0.065f; sim_ocv=49.5f; /* under maxspanning även efter bortfallet: det är hoppet som provas */ sim_driv=true; sim_driv_a=40.0f; sim_v_lagg=v_lagg; sim_driv_lagg_ms=i_lagg_ms;
   generator_start(); kor(30); pl_t0=sim_now; pl_fel=0; pl_slapp=slapp_ms; pl_bort=bort_ms; sim_v_max=0; sim_plan=hopp_plan; kor(3); sim_plan=0;
   return pl_fel? (int)((pl_fel-pl_t0)/SIM_TICK_PER_MS)-(bort_ms>=0?bort_ms:slapp_ms) : -1; }
+// 31.9: Pi:n skickar något varje sekund (livssignal eller annat)
+static bool pi_livs=true; static int pi_n=0; static void pi_plan(void){ if(pi_n++%50==0) generator_pi_hord(pi_livs); }
 int main(void){
   int fel=0; const float ladd_std=m_ladd_a, full_std=m_full_v, trappa_std=m_trappa_v;
   printf("TEST 0: grundvärden (31.3): full 54,2 V, nedtrappning 0,6 V, laddström 30 A, körtak 0,75\n");
@@ -291,6 +293,25 @@ int main(void){
   { int varst=0, missar=0, n=0; for(int vl=0;vl<=5;vl++) for(int il=0;il<=100;il+=20) for(int d=0;d<=400;d+=20){ int t=hopp_prov(vl,il,100,100+d); n++; if(t<0) missar++; else if(t-vl*20>varst) varst=t-vl*20; }
     printf("    %d fall, %d utan utlösning, längst %d ms efter att spänningen hördes\n", n, missar, varst); if(missar||varst>300) fel++; }
   m_mal_pct=75; sim_status4=false;
+
+  // ---------------- 31.9: Pi-vakten ----------------
+  #define PI(sek,livs) do{ pi_livs=(livs); pi_n=0; sim_plan=pi_plan; kor(sek); sim_plan=0; }while(0)
+  printf("TEST 27a (31.9): Pi:n dör under obemannad automatladdning: stopp efter 5 s, ingen omstart\n");
+  nollstall(); m_varm_vila_min=0; m_varm_min=0; m_start_v=49.5f; st.v_in=48; m_mal_pct=0; generator_auto(true); PI(45,true); rapport("automatik, Car_Client utan klient"); if(m_lage!=GEN_LADDAR) fel++;
+  kor(3.9f); if(m_lage!=GEN_LADDAR) { printf("    stoppade för tidigt\n"); fel++; } kor(0.4f); if(m_lage!=GEN_STOPPAR||kill_open||cmd_brake!=0) fel++; rapport("5,3 s tyst"); kor(8); rapport("Hondan stannad"); if(m_lage!=GEN_STOPPAD_FEL||m_fel!=GEN_FEL_PI_BORTA||gar) fel++;
+  kor(120); if(m_lage!=GEN_STOPPAD_FEL) fel++; PI(60,true); rapport("Pi:n tillbaka i 60 s (felet kvar, ingen egen omstart)"); if(m_lage!=GEN_STOPPAD_FEL||m_fel!=GEN_FEL_PI_BORTA) fel++;
+  generator_start(); PI(8,true); if(m_lage!=GEN_LADDAR) fel++; rapport("föraren startar igen"); generator_stopp(); kor(3);
+  printf("TEST 27b: automatiken startar inte medan Pi:n är borta\n"); nollstall(); m_start_v=49.5f; generator_auto(true); PI(3,true); kor(6); st.v_in=48; kor(60); rapport("48 V, Pi:n borta"); if(m_lage!=GEN_AV||m_fel!=GEN_FEL_INGET) fel++;
+  PI(35,true); rapport("Pi:n tillbaka"); if(m_lage==GEN_AV) fel++; generator_stopp(); kor(3);
+  printf("TEST 27c: friskt i 10 min utan klient, och en omstart av Car_Client på 4 s: inget stopp\n"); nollstall(); m_start_v=0; generator_start(); PI(600,true); kor(3); PI(60,true); if(m_lage!=GEN_LADDAR) fel++; rapport("10 min + omstart"); generator_stopp(); kor(6);
+  printf("TEST 27d: äldre Car_Client (ingen livssignal): tyst utan klient stoppar inte\n"); nollstall(); generator_start(); PI(10,false); kor(120); rapport("2 min tyst"); if(m_lage!=GEN_LADDAR) fel++; generator_stopp(); kor(6);
+  printf("TEST 27e: byte till ett program utan livssignal (>5 s): vakten av tills livssignalen hörs igen\n"); nollstall(); generator_start(); PI(3,true); generator_stopp(); kor(10); generator_pi_hord(false); generator_start(); kor(30); if(m_lage!=GEN_LADDAR) fel++;
+  generator_pi_hord(true); kor(6); rapport("livssignal och sedan tyst"); if(m_fel!=GEN_FEL_PI_BORTA) fel++; generator_stopp(); kor(6);
+  printf("TEST 27f: maskin UTAN elverk (Maxim+ finns inte): Pi:n borta och tillbaka rör inte körningen\n"); nollstall(); can_tyst=true; st.rx_time=0; m_lage=GEN_AV; int ut=0; cmd_tid=sim_now; { const systime_t f=cmd_tid;
+    PI(20,true); kor(60); PI(20,true); if(cmd_tid!=f) ut++; }
+  printf("    läge %s, fel %s, drivfaktor %.2f, strömkommandon %d\n", lage_namn(m_lage), fel_namn(m_fel), generator_effekt_faktor(), ut); if(m_lage!=GEN_AV||m_fel!=GEN_FEL_INGET||generator_effekt_faktor()!=1.0f||ut) fel++;
+  generator_start(); kor(1); PI(5,true); kor(20); printf("    start av misstag: fel %s, drivfaktor %.2f\n", fel_namn(m_fel), generator_effekt_faktor()); if(m_fel!=GEN_FEL_CAN||generator_effekt_faktor()!=1.0f) fel++;
+  m_mal_pct=75;
 
   printf("\n%s (%d fel)\n", fel?"MISSLYCKADES":"ALLA TESTER OK", fel); return fel;
 }

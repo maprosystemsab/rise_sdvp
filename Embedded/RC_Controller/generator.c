@@ -55,6 +55,8 @@
 	    nedtrappningen inte pendlar mot batteriets inre resistans och `gen hoppa` rampar;
 	  - nödstopp (generator_nodstopp) -> direkt FEL;
 	  - inga förarkommandon på `tapp` sekunder -> stopp (0 = av; automatiken undantagen);
+	  - 31.9: Pi:n tyst på USB i 5 s -> stopp och FEL, även i automatiken (bara när Pi:n skickat
+	    CMD_PI_LIV, som Car_Client gör varje sekund);
 	  - drivningens duty begränsas till `tak` medan elverket startar och går.
 
 	Inställningarna ändras live med terminalkommandot `gen` och nollställs vid omstart
@@ -181,6 +183,14 @@ static float m_inre_r = 0.065f;
 #define GEN_KOMP_MAX_V		4.0f	// lastkompenseringen högst så här mycket (orimlig ström ska inte skena)
 static float m_ovriga_a = 0.0f;	// övriga VESC:ars batteriström (A, positiv = drar ur batteriet)
 
+// 31.9: Pi-vakten. Går Pi:n ned (hängd, strömlös, Car_Client död) kan ingen stoppa elverket.
+// Vakten slås på först när CMD_PI_LIV hörts: äldre Car_Client är helt tyst utan ansluten klient,
+// och då ska automatiken få gå. Sedan räknas ALL trafik från Pi:n som kontakt.
+#define GEN_PI_TYST_MS			5000
+static volatile bool m_pi_vakt = false;
+static volatile bool m_pi_borta = false;	// ligger kvar tills Pi:n hörs igen
+static volatile systime_t m_pi_tid = 0;
+
 static volatile GEN_LAGE m_lage = GEN_AV;
 static volatile GEN_FEL m_fel = GEN_FEL_INGET;
 static volatile bool m_vill_start = false;
@@ -242,6 +252,7 @@ static const char *fel_namn(GEN_FEL f) {
 	case GEN_FEL_OVERSPANNING: return "overspanning (batteriet bortkopplat?)";
 	case GEN_FEL_SPANNING: return "batterispanning fran Maxim+ saknas eller orimlig";
 	case GEN_FEL_STANNAR_INTE: return "Hondan stannar inte (stoppkabel/rela?)";
+	case GEN_FEL_PI_BORTA: return "ingen kontakt med Pi:n (Car_Client/robotd tyst eller omstartad)";
 	}
 	return "?";
 }
@@ -583,6 +594,19 @@ void generator_auto(bool pa) {
 	m_auto = pa;
 }
 
+void generator_pi_hord(bool livssignal) {
+	m_pi_tid = chVTGetSystemTimeX();
+	if (m_pi_borta) {
+		// Tillbaka. Vakten börjar om: kom något annat program (äldre Car_Client, robotd utan
+		// livssignal) ska det inte ge falska stopp nästa gång det är tyst.
+		m_pi_vakt = false;
+		m_pi_borta = false;
+	}
+	if (livssignal) {
+		m_pi_vakt = true;
+	}
+}
+
 GEN_LAGE generator_lage(void) {
 	return m_lage;
 }
@@ -772,9 +796,20 @@ static THD_FUNCTION(gen_thread, arg) {
 			}
 		}
 
+		// 31.9: Pi-vakten, även i automatiken. Vanliga stoppvägen; felet ligger kvar tills föraren
+		// startar eller stoppar, och automatiken startar inget så länge Pi:n är borta.
+		if (m_pi_vakt && !m_pi_borta && ms_sedan(m_pi_tid) > GEN_PI_TYST_MS) {
+			m_pi_borta = true;
+			if (far_ga()) {
+				m_fel = GEN_FEL_PI_BORTA;
+				commands_printf("Elverk: Pi:n har varit tyst i %d s, stoppar", GEN_PI_TYST_MS / 1000);
+				satt_lage(GEN_STOPPAR);
+			}
+		}
+
 		// Batteriautomatiken: spänningen ska ha legat under startspanning i GEN_AUTO_LAG_MS
 		// (spänningen sjunker tillfälligt vid gaspådrag och ska inte starta Hondan).
-		bool under = m_auto && m_status_ok && m_vin_ok && m_start_v > 1.0f && m_lage == GEN_AV &&
+		bool under = m_auto && !m_pi_borta && m_status_ok && m_vin_ok && m_start_v > 1.0f && m_lage == GEN_AV &&
 				m_vin < m_start_v;
 		if (!under) {
 			auto_under_sedan = 0;

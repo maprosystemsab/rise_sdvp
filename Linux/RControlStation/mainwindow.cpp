@@ -6591,7 +6591,8 @@ void MainWindow::genVisa(const QByteArray &pkt)
                                     "inget generator-ID", "motorn vrids inte",
                                     "ÖVERSPÄNNING (batteriet bortkopplat?)",
                                     "batterispänning från Maxim+ saknas/orimlig",     // 30.32
-                                    "Hondan stannar inte (stoppkabel/relä?)"};        // 30.32
+                                    "Hondan stannar inte (stoppkabel/relä?)",         // 30.32
+                                    "ingen kontakt med Pi:n (Car_Client omstartad?)"}; // 31.9
     // 30.31: [uppvärmningsfas][sekunder kvar u16] sist (äldre firmware: saknas)
     const int fas = pkt.size() >= 18 ? (quint8)pkt[15] : 0;
     const int kvar = pkt.size() >= 18 ? (((quint8)pkt[16] << 8) | (quint8)pkt[17]) : 0;
@@ -6617,7 +6618,7 @@ void MainWindow::genVisa(const QByteArray &pkt)
             t += QString("<br>Laddar till %1 %").arg(mal);
         }
     }
-    if (lage == 6 && fel >= 1 && fel <= 11) {
+    if (lage == 6 && fel >= 1 && fel <= 12) {
         t = QString("<b style='color:#c62828'>FEL: %1</b>").arg(felText[fel]);
     }
     if (hors && lage == 4 && strom < -1.0 && varv > 1000 && volt > 1.0) {

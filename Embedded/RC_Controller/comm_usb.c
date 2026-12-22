@@ -22,10 +22,13 @@
 #include "packet.h"
 #include "comm_usb_serial.h"
 #include "ublox.h"
+#include "datatypes.h"
+#include "generator.h"
 
 // Settings
 #define PACKET_HANDLER				0
 #define SERIAL_RX_BUFFER_SIZE		2048
+#define USB_SKRIV_TIMEOUT_MS		100		// 31.9: så länge får en sändning vänta på att Pi:n läser
 
 // Private variables
 static uint8_t serial_rx_buffer[SERIAL_RX_BUFFER_SIZE];
@@ -35,6 +38,7 @@ static THD_WORKING_AREA(serial_read_thread_wa, 512);
 static THD_WORKING_AREA(serial_process_thread_wa, 4096);
 static mutex_t send_mutex;
 static thread_t *process_tp;
+static volatile bool usb_star = false;	// 31.9: Pi:n läste inte senast (kön full)
 
 // Private functions
 static void process_packet(unsigned char *data, unsigned int len);
@@ -83,6 +87,9 @@ static THD_FUNCTION(serial_read_thread, arg) {
 		}
 
 		if (had_data) {
+			// 31.9: Pi:n lever. Räknas redan här: tolkningen nedan kan vara upptagen i flera
+			// sekunder (CMD_PING_VESC_CAN) och ska inte stoppa elverket.
+			generator_pi_hord(false);
 			chEvtSignal(process_tp, (eventmask_t) 1);
 			had_data = 0;
 		}
@@ -110,9 +117,24 @@ static THD_FUNCTION(serial_process_thread, arg) {
 }
 
 static void process_packet(unsigned char *data, unsigned int len) {
+	// 31.9: livssignalen slår på elverkets Pi-vakt. RTCM saknar [id][kommando].
+	if (len >= 2 && data[0] != RTCM3PREAMB && data[1] == CMD_PI_LIV) {
+		generator_pi_hord(true);
+	}
 	commands_process_packet(data, len, comm_usb_send_packet);
 }
 
 static void send_packet(unsigned char *buffer, unsigned int len) {
-	chSequentialStreamWrite(&SDU1, buffer, len);
+	// 31.9: med tidsgräns. Förut väntade sändningen för evigt när Pi:n inte läste (Car_Client
+	// död, Pi:n hängd), och alla trådar som skriver (elverket, tolkningen av kommandon) stod
+	// med den. Efter en misslyckad sändning kastas paketen direkt tills kön börjat tömmas.
+	if (usb_star) {
+		chSysLock();
+		const bool full = chOQIsFullI(&SDU1.oqueue);
+		chSysUnlock();
+		if (full) {
+			return;
+		}
+	}
+	usb_star = chnWriteTimeout(&SDU1, buffer, len, MS2ST(USB_SKRIV_TIMEOUT_MS)) < len;
 }
