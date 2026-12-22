@@ -1762,10 +1762,17 @@ void commands_printf_log_usb(char* format, ...) {
 }
 
 void commands_forward_vesc_packet(unsigned char *data, unsigned int len) {
-	m_send_buffer[0] = main_id;
-	m_send_buffer[1] = CMD_VESC_FWD;
-	memcpy(m_send_buffer + 2, data, len);
-	commands_send_packet((unsigned char*)m_send_buffer, len + 2);
+	// Egen buffert: anropas från CAN-tråden och skrev förut i m_send_buffer medan
+	// USB-tråden byggde ett svar där (trasigt tillstånd med rätt checksumma).
+	static uint8_t fwd_buffer[PACKET_MAX_PL_LEN];
+
+	if (len > sizeof(fwd_buffer) - 2) {
+		return;
+	}
+	fwd_buffer[0] = main_id;
+	fwd_buffer[1] = CMD_VESC_FWD;
+	memcpy(fwd_buffer + 2, data, len);
+	commands_send_packet(fwd_buffer, len + 2);
 }
 
 void commands_send_nmea(unsigned char *data, unsigned int len) {
