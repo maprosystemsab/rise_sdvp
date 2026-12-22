@@ -294,6 +294,31 @@ static void cmd_terminal_useeid(int argc, const char **argv) {
 }
 */
 
+/*
+ * Ramens längd (granskningen 2026-12-22). DLC får vara 9-15 på bussen men betyder 8 byte.
+ * För korta VESC-ramar gav negativ längd till memcpy nedan (kortet hänger), eller varv och
+ * ström ur gamla byte. Sådana ramar kastas.
+ */
+static bool ram_ok(CANRxFrame *ram) {
+	if (ram->DLC > 8) {
+		ram->DLC = 8;
+	}
+	if (ram->IDE != CAN_IDE_EXT) {
+		return true;
+	}
+	if (ram->RTR != CAN_RTR_DATA) {
+		return false;
+	}
+	switch ((CAN_PACKET_ID)(ram->EID >> 8)) {
+	case CAN_PACKET_FILL_RX_BUFFER:			return ram->DLC >= 1;
+	case CAN_PACKET_FILL_RX_BUFFER_LONG:	return ram->DLC >= 2;
+	case CAN_PACKET_PROCESS_RX_BUFFER:		return ram->DLC >= 6;
+	case CAN_PACKET_PROCESS_SHORT_BUFFER:	return ram->DLC >= 2;
+	case CAN_PACKET_STATUS:					return ram->DLC >= 8;
+	default:								return true;
+	}
+}
+
 static THD_FUNCTION(cancom_process_thread, arg) {
 	(void)arg;
 
@@ -320,6 +345,9 @@ static THD_FUNCTION(cancom_process_thread, arg) {
 			if (rx_frame_read >= RX_FRAMES_SIZE) {
 				rx_frame_read = 0;
 			}
+			if (!ram_ok(&rxmsg)) {
+				continue;
+			}
 			if (rxmsg.IDE == CAN_IDE_EXT) {
 				// Process extended IDs (VESC Communication)
 				uint8_t id = rxmsg.EID & 0xFF;
@@ -344,7 +372,7 @@ static THD_FUNCTION(cancom_process_thread, arg) {
 				case CAN_PACKET_FILL_RX_BUFFER_LONG:
 					rxbuf_ind = (unsigned int)rxmsg.data8[0] << 8;
 					rxbuf_ind |= rxmsg.data8[1];
-					if (rxbuf_ind < RX_BUFFER_SIZE) {
+					if (rxbuf_ind + rxmsg.DLC - 2 <= RX_BUFFER_SIZE) {
 						memcpy(rx_buffer + rxbuf_ind, rxmsg.data8 + 2, rxmsg.DLC - 2);
 					}
 					break;
