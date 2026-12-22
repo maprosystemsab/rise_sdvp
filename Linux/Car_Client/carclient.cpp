@@ -2010,7 +2010,9 @@ void CarClient::hinderTick()
     if (apStopp && mApOnskad) {
         mApVantar = true;
     }
-    if (mNsLage != NS_AV && mNsLage != NS_OK) {
+    // Inte heller efter STOPP från en annan dator (stoppkanalen): förut startade autopiloten
+    // om av sig själv här, förbi spärren, när hindret försvann (granskningen 2026-12-22).
+    if ((mNsLage != NS_AV && mNsLage != NS_OK) || mAnnanStoppat) {
         mApOnskad = false;
         mApVantar = false;
     }
@@ -2096,6 +2098,12 @@ bool CarClient::grasPaket(const QByteArray &data)
 
 void CarClient::hinderFilter(QByteArray &data)
 {
+    // STOPP/ÅTERSTÄLL (76): autopiloten ska inte fortsätta av sig själv när det blir fritt.
+    if (data.size() >= 2 && (quint8)data[1] == NS_CMD_EMERGENCY_STOP) {
+        mApOnskad = false;
+        mApVantar = false;
+        return;
+    }
     if (!mHinderPa || data.size() < 3) {
         return;
     }
