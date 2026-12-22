@@ -261,7 +261,9 @@ static THD_FUNCTION(cancom_read_thread, arg) {
 				rx_frame_write = 0;
 			}
 
-			chEvtSignal(process_tp, (eventmask_t) 1);
+			if (process_tp) {	// NULL om en ram hinner före bearbetningstrådens start
+				chEvtSignal(process_tp, (eventmask_t) 1);
+			}
 
 			result = canReceive(&CANDx, CAN_ANY_MAILBOX, &rxmsg, TIME_IMMEDIATE);
 		}
