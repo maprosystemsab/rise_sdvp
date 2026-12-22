@@ -99,6 +99,8 @@ CarClient::CarClient(QObject *parent) : QObject(parent)
     mHinderTimer = new QTimer(this);
     connect(mHinderTimer, SIGNAL(timeout()), this, SLOT(hinderTick()));
     mHinderTimer->start(50);
+    connect(mPacketInterface, SIGNAL(stateReceived(quint8,CAR_STATE)),
+            this, SLOT(apLageMottaget(quint8,CAR_STATE)));
 
     mKursTimer = new QTimer(this);
     connect(mKursTimer, SIGNAL(timeout()), this, SLOT(kursTick()));
@@ -2025,6 +2027,7 @@ void CarClient::hinderTick()
     } else if (fritt.elapsed() >= 3000) {
         fritt.invalidate();
         mApVantar = false;
+        mApKorde = false;
         hinderMeddela("Lidarstopp: fritt — autopiloten fortsätter");
         QByteArray ap;
         ap.append((char)255); ap.append((char)59); ap.append((char)1);   // autopiloten på
@@ -2113,6 +2116,7 @@ void CarClient::hinderFilter(QByteArray &data)
     if (cmd == 59) {
         mApOnskad = data[2] != 0;
         mApVantar = false;
+        mApKorde = false;
         // Hinder inom sakta-avståndet (eller lidarn ser inte): autopiloten startar inte,
         // och föraren får veta varför. Förut skrevs AP-på tyst om till AP-av och
         // autopiloten startade av sig själv 3 s efter att det blivit fritt, även när
@@ -2155,6 +2159,21 @@ void CarClient::hinderFilter(QByteArray &data)
         if ((quint8)data[2] != NS_RC_MODE_CURRENT_BRAKE) {
             skala(3);
         }
+    }
+}
+
+// Styrkortets tillstånd (CMD_GET_STATE, ap_rad > 0 = autopiloten kör). Har autopiloten kört
+// och stannat utan att lidarn stoppat den är rutten klar (eller styrkortet har stängt av den):
+// då ska lidarstoppet inte starta den igen. Förut kördes hela rutten en gång till, utan att
+// någon tryckt på något, när någon gått förbi den färdiga roboten (granskningen 2026-12-22).
+void CarClient::apLageMottaget(quint8 id, CAR_STATE state)
+{
+    (void)id;
+    if (state.ap_rad > 0.0) {
+        mApKorde = true;
+    } else if (mApKorde && !mApVantar) {
+        mApKorde = false;
+        mApOnskad = false;
     }
 }
 
