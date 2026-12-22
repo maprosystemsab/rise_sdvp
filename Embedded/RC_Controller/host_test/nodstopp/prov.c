@@ -15,7 +15,7 @@ enum {
 };
 
 static NS_LAGE m_lage;
-static void satt_lage(NS_LAGE lage, const char *text) { (void)text; m_lage = lage; }
+static void satt_lage(NS_LAGE lage) { m_lage = lage; }
 static int32_t buffer_get_int32(const unsigned char *b, int32_t *ind) {
 	int32_t v = ((uint32_t)b[*ind] << 24) | ((uint32_t)b[*ind + 1] << 16) | ((uint32_t)b[*ind + 2] << 8) | b[*ind + 3];
 	*ind += 4;

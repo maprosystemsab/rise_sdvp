@@ -12,3 +12,9 @@ awk '$0 ~ "^bool nodstopp_di_sparrar\\(" {p=1} p{print} p&&/^}/{p=0}' "$SRC" > "
 cp prov.c "$T"/
 gcc -std=gnu99 -Wall -Wextra -Wno-unused-function -o "$T/prov" "$T/prov.c"
 "$T/prov"
+
+# Tråden: stopp först, även när USB är blockerat.
+awk '/^static void (skicka_lage|satt_lage|stoppa)\(/||/^static THD_FUNCTION\(nodstopp_thread, arg\) \{/{p=1} p{print} p&&/^}/{p=0}' "$SRC" > "$T/trad_klipp.c"
+cp trad.c "$T"/
+gcc -std=gnu99 -Wall -Wextra -Wno-clobbered -Wno-unused-function -o "$T/trad" "$T/trad.c"
+"$T/trad"

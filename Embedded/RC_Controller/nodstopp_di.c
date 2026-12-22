@@ -62,6 +62,8 @@ typedef enum {
 static volatile NS_LAGE m_lage = NS_SPARRAD;	// börja spärrat, som Car_Client
 static THD_WORKING_AREA(nodstopp_thread_wa, 512);
 static THD_FUNCTION(nodstopp_thread, arg);
+static THD_WORKING_AREA(meddela_thread_wa, 512);
+static THD_FUNCTION(meddela_thread, arg);
 
 static void skicka_lage(void) {
 	unsigned char buf[3];
@@ -71,10 +73,11 @@ static void skicka_lage(void) {
 	commands_send_packet(buf, 3);
 }
 
-static void satt_lage(NS_LAGE lage, const char *text) {
+// Bara läget: texterna och paketet skickas av meddela_thread. USB-sändningen väntar utan
+// tidsgräns om Pi:n inte läser, och låg förut i nödstoppstråden: då lästes inte ens knappen
+// (granskningen 2026-12-22).
+static void satt_lage(NS_LAGE lage) {
 	m_lage = lage;
-	commands_printf("%s", text);
-	skicka_lage();
 }
 
 static void stoppa(void) {
@@ -89,6 +92,34 @@ void nodstopp_di_init(void) {
 	palClearPad(GPIOE, 4);	// DIR_U34 låg: DI1-kontakten -> STM32
 	palSetPadMode(NS_DI1_GPIO, NS_DI1_PIN, PAL_MODE_INPUT);
 	chThdCreateStatic(nodstopp_thread_wa, sizeof(nodstopp_thread_wa), NORMALPRIO + 1, nodstopp_thread, NULL);
+	chThdCreateStatic(meddela_thread_wa, sizeof(meddela_thread_wa), NORMALPRIO, meddela_thread, NULL);
+}
+
+static THD_FUNCTION(meddela_thread, arg) {
+	(void)arg;
+	chRegSetThreadName("Nodstopp medd");
+
+	NS_LAGE visat = m_lage;
+	systime_t senast_skickat = chVTGetSystemTimeX();
+
+	commands_printf("Nödstopp DI1: styrkortet startat, tryck ÅTERSTÄLL (eller AKTIVERA av) innan körning tillåts");
+	skicka_lage();
+
+	for (;;) {
+		const NS_LAGE lage = m_lage;
+		if (lage != visat) {
+			visat = lage;
+			commands_printf("%s", lage == NS_INTRYCKT ? "NÖDSTOPP INTRYCKT (DI1) — körningen stoppad" :
+					lage == NS_SPARRAD ? "Nödstopp utdraget. Tryck ÅTERSTÄLL (eller AKTIVERA av) innan du kör igen" :
+					"Nödstopp: ÅTERSTÄLLT, körning tillåten");
+			skicka_lage();
+			senast_skickat = chVTGetSystemTimeX();
+		} else if (chVTTimeElapsedSinceX(senast_skickat) >= MS2ST(1000)) {
+			skicka_lage();
+			senast_skickat = chVTGetSystemTimeX();
+		}
+		chThdSleepMilliseconds(NS_PERIOD_MS);
+	}
 }
 
 static THD_FUNCTION(nodstopp_thread, arg) {
@@ -97,10 +128,7 @@ static THD_FUNCTION(nodstopp_thread, arg) {
 
 	int bruten_i_rad = 0;
 	systime_t sluten_sedan = chVTGetSystemTimeX();
-	systime_t senast_skickat = 0;
 	systime_t senast_stoppat = 0;
-
-	commands_printf("Nödstopp DI1: styrkortet startat, tryck ÅTERSTÄLL (eller AKTIVERA av) innan körning tillåts");
 
 	for (;;) {
 		const bool bruten = palReadPad(NS_DI1_GPIO, NS_DI1_PIN) != 0;
@@ -108,23 +136,20 @@ static THD_FUNCTION(nodstopp_thread, arg) {
 		if (bruten) {
 			sluten_sedan = chVTGetSystemTimeX();
 			if (++bruten_i_rad >= 2 && m_lage != NS_INTRYCKT) {
-				satt_lage(NS_INTRYCKT, "NÖDSTOPP INTRYCKT (DI1) — körningen stoppad");
+				satt_lage(NS_INTRYCKT);
+				stoppa();
+				senast_stoppat = chVTGetSystemTimeX();
 			}
 		} else {
 			bruten_i_rad = 0;
 			if (m_lage == NS_INTRYCKT && chVTTimeElapsedSinceX(sluten_sedan) > MS2ST(NS_UTDRAGEN_MS)) {
-				satt_lage(NS_SPARRAD, "Nödstopp utdraget. Tryck ÅTERSTÄLL (eller AKTIVERA av) innan du kör igen");
+				satt_lage(NS_SPARRAD);
 			}
 		}
 
 		if (m_lage == NS_INTRYCKT && chVTTimeElapsedSinceX(senast_stoppat) >= MS2ST(200)) {
 			stoppa();
 			senast_stoppat = chVTGetSystemTimeX();
-		}
-
-		if (chVTTimeElapsedSinceX(senast_skickat) >= MS2ST(1000)) {
-			skicka_lage();
-			senast_skickat = chVTGetSystemTimeX();
 		}
 
 		chThdSleepMilliseconds(NS_PERIOD_MS);
@@ -182,7 +207,7 @@ bool nodstopp_di_sparrar(uint8_t packet_id, const unsigned char *data, unsigned 
 	// Bara en uttrycklig återställning släpper spärren (A1): [id][76][1] skickas av ÅTERSTÄLL
 	// i RControlStation och av SentinAnt Lite/SentinAnt när föraren slår av AKTIVERA.
 	if (m_lage == NS_SPARRAD && packet_id == CMD_EMERGENCY_STOP && len >= 1 && data[0] == NS_ATERSTALL_FLAGGA) {
-		satt_lage(NS_OK, "Nödstopp: ÅTERSTÄLLT, körning tillåten");
+		satt_lage(NS_OK);
 		return false;
 	}
 
