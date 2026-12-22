@@ -7,7 +7,7 @@ set -e
 cd "$(dirname "$0")"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 SRC=../../nodstopp_di.c
-awk '$0 ~ "^bool nodstopp_di_sparrar\\(" {p=1} p{print} p&&/^}/{p=0}' "$SRC" > "$T/klipp.c"
+awk '/^static (bool vesc_ar_lasning|unsigned int nasta_ord|bool terminal_vesc_sparras)\(/||/^bool nodstopp_di_sparrar\(/ {p=1} p{print} p&&/^}/{p=0}' "$SRC" > "$T/klipp.c"
 [ -s "$T/klipp.c" ] || { echo "hittade inte nodstopp_di_sparrar i $SRC"; exit 1; }
 cp prov.c "$T"/
 gcc -std=gnu99 -Wall -Wextra -Wno-unused-function -o "$T/prov" "$T/prov.c"

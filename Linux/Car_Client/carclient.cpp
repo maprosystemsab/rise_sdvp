@@ -1371,7 +1371,26 @@ bool CarClient::annanStoppSparrar(const QByteArray &data)
         qWarning() << "Stoppet från stoppkanalen ÅTERSTÄLLT av föraren";
         nodstoppSkickaLage();
     }
+    if (sparras) {
+        meddelaVescSparrad(data);
+    }
     return sparras;
+}
+
+// VESC Tool och `vesc` i terminalen är tysta när de spärras: säg varför, högst en gång per sekund.
+void CarClient::meddelaVescSparrad(const QByteArray &data)
+{
+    static QElapsedTimer senast;
+    if (!nsBedom(data).vesc || (senast.isValid() && senast.elapsed() < 1000)) {
+        return;
+    }
+    senast.start();
+    QByteArray printf;
+    printf.append((char)(mCarId >= 0 ? mCarId : 0));
+    printf.append((char)CMD_PRINTF);
+    printf.append(QString("Nödstopp: VESC-kommandot SPÄRRAT (bara läsning går). %1")
+                      .arg(mNsLage == NS_INTRYCKT ? "Dra ut knappen och tryck ÅTERSTÄLL" : "Tryck ÅTERSTÄLL först").toUtf8());
+    skickaTillKlienter(printf);
 }
 
 void CarClient::tcpConnectionChanged(bool connected, QString address)
@@ -1814,6 +1833,7 @@ bool CarClient::nodstoppSparrar(const QByteArray &data)
             qWarning() << "Nödstopp: spärrade kommando" << (quint8)data[1];
             senastLoggat.start();
         }
+        meddelaVescSparrad(data);
     }
     return u.sparras;
 }

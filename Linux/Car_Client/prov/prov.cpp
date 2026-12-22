@@ -58,6 +58,28 @@ int main(int argc, char **argv)
     prov("elverk start är körning", nsBedom(pkt(152, QByteArray(1, 1))).korning);
     prov("elverk stopp är inte körning", !nsBedom(pkt(152, QByteArray(1, 2))).korning);
     prov("terminal gen start är körning", nsBedom(pkt(1, "gen start")).korning);
+    // VESC Tool (50) och `vesc` i terminalen: bara läsning går under nödstopp.
+    {
+        int slapp = 0;
+        for (int k = 0; k < 256; k++) {
+            const NsBedomning b = nsBedom(pkt(50, QByteArray(1, (char)k) + QByteArray(5, 0)));
+            slapp += k != 34 && !b.korning;
+        }
+        prov("av alla VESC-kommandon räknas bara de 14 läsande inte som körning", slapp == 14);
+        prov("VESC duty är körning", nsBedom(pkt(50, QByteArray("\x05\x00\x01\x00\x00", 5))).vesc);
+        prov("VESC duty via CAN är körning", nsBedom(pkt(50, QByteArray("\x22\x7d\x05\x00\x01\x00\x00", 7))).korning);
+        prov("VESC-läsning och läsning via CAN är ingenting",
+             !nsBedom(pkt(50, QByteArray(1, 4))).korning && !nsBedom(pkt(50, QByteArray("\x22\x7d\x04", 3))).korning);
+        prov("VESC tomt paket är körning", nsBedom(pkt(50)).korning);
+        prov("terminal vesc foc_openloop är körning", nsBedom(pkt(1, "vesc foc_openloop 10 1000")).vesc && nsBedom(pkt(1, "  vesc  x")).korning && nsBedom(pkt(1, "vesc")).korning);
+        prov("terminal vesc faults är ingenting", !nsBedom(pkt(1, "vesc faults")).korning && !nsBedom(pkt(1, QByteArray("vesc faults\0", 12))).korning && nsBedom(pkt(1, "vesc faults 1")).korning);
+        prov("VESC-körning spärras vid intryckt och spärrat nödstopp, inte vid OK",
+             nsSparr(NsSparrLage::Intryckt, pkt(50, QByteArray(5, 5))).sparras && nsSparr(NsSparrLage::Sparrad, pkt(50, QByteArray(5, 5))).sparras &&
+             !nsSparr(NsSparrLage::Ok, pkt(50, QByteArray(5, 5))).sparras);
+        bool stoppad = true;
+        prov("VESC-körning spärras efter stoppkanalens stopp", nsAnnanStopp(stoppad, pkt(50, QByteArray(5, 5))) && stoppad);
+        prov("elverk start är körning men inte VESC", !nsBedom(pkt(152, QByteArray(1, 1))).vesc);
+    }
     prov("terminal vinkel är ingenting", !nsBedom(pkt(1, "vinkel")).korning);
     prov("tillståndsfråga är ingenting", !nsBedom(pkt(120)).korning && !nsBedom(pkt(120)).stopp);
     prov("heartbeat är ingenting", !nsBedom(pkt(89)).korning);

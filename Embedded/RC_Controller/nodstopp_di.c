@@ -19,6 +19,7 @@
 	  (riskanalysen F2, åtgärd A1 2026-12-05) släpper inget annat spärren: inte fart 0,
 	  spaken i mitten eller autopilot av (skickas hela tiden i vila), och inte ett vanligt
 	  [id][76] (skickas automatiskt av Car_Client, SentinAnt och stoppkanalen);
+	- 31.9: VESC-kommandon (CMD_VESC_FWD, terminalen `vesc`) spärras också, utom ren läsning;
 	- läget skickas som [id][143][läge] varje sekund och vid ändring (0 ok, 1 intryckt,
 	  2 spärrad), samma paket som Car_Client, så RControlStation visar det.
  */
@@ -40,6 +41,7 @@
 #include "motor_control.h"
 #include "buffer.h"
 #include "generator.h"
+#include <string.h>
 
 #if SERVO_VESC_ID < 0
 #error "NODSTOPP_DI1: maskinen styr med PWM-servo på PB0 (DI1), välj en maskin med VESC-styrning"
@@ -156,6 +158,84 @@ static THD_FUNCTION(nodstopp_thread, arg) {
 	}
 }
 
+/*
+ * 31.9: får VESC-kommandot (CMD_VESC_FWD, VESC Tools protokoll) gå igenom under nödstopp? Bara
+ * ren läsning, även inuti COMM_FORWARD_CAN. Allt annat spärras: duty, ström, varv, provsnurr och
+ * motormätning, inställningar, terminal, och COMM_ALIVE (håller en motor igång).
+ */
+static bool vesc_ar_lasning(const unsigned char *d, unsigned int len) {
+	while (len >= 3 && d[0] == COMM_FORWARD_CAN) {
+		d += 2;		// [34][CAN-ID][kommandot]
+		len -= 2;
+	}
+	if (len < 1) {
+		return false;
+	}
+	switch (d[0]) {
+	case COMM_FW_VERSION:
+	case COMM_GET_VALUES:
+	case COMM_GET_MCCONF:
+	case COMM_GET_MCCONF_DEFAULT:
+	case COMM_GET_APPCONF:
+	case COMM_GET_APPCONF_DEFAULT:
+	case COMM_GET_DECODED_PPM:
+	case COMM_GET_DECODED_ADC:
+	case COMM_GET_DECODED_CHUK:
+	case COMM_GET_VALUES_SETUP:
+	case COMM_GET_VALUES_SELECTIVE:
+	case COMM_GET_VALUES_SETUP_SELECTIVE:
+	case COMM_PING_CAN:
+	case COMM_GET_IMU_DATA:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/** 31.9: nästa ord i terminalraden (skilda av blanksteg, som strtok i terminal.c). */
+static unsigned int nasta_ord(const unsigned char *d, unsigned int len, unsigned int *pos, unsigned int *start) {
+	while (*pos < len && d[*pos] == ' ') {
+		(*pos)++;
+	}
+	*start = *pos;
+	while (*pos < len && d[*pos] != ' ' && d[*pos] != '\0') {
+		(*pos)++;
+	}
+	return *pos - *start;
+}
+
+/** 31.9: är terminalraden `vesc ...` något annat än ett av de kommandon som bara läser? */
+static bool terminal_vesc_sparras(const unsigned char *d, unsigned int len) {
+	static const char *las[] = {"fault", "faults", "hw_status", "ping", "help"};
+	unsigned int pos = 0, s;
+	if (nasta_ord(d, len, &pos, &s) != 4 || memcmp(d + s, "vesc", 4) != 0) {
+		return false;
+	}
+	const unsigned int n = nasta_ord(d, len, &pos, &s);
+	const unsigned int ord = s;
+	if (nasta_ord(d, len, &pos, &s) != 0) {
+		return true;	// argument: inget av läskommandona har det
+	}
+	for (unsigned int i = 0;i < sizeof(las) / sizeof(las[0]);i++) {
+		if (n == strlen(las[i]) && memcmp(d + ord, las[i], n) == 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/** 31.9: säg till varför VESC-kommandot inte gick fram (högst en gång per sekund, VESC Tool frågar ofta). */
+static void meddela_vesc_sparrad(void) {
+	static systime_t senast = 0;
+	static bool sagt = false;
+	if (!sagt || chVTTimeElapsedSinceX(senast) >= MS2ST(1000)) {
+		sagt = true;
+		senast = chVTGetSystemTimeX();
+		commands_printf("Nödstopp: VESC-kommandot SPÄRRAT (bara läsning går). %s",
+				m_lage == NS_INTRYCKT ? "Dra ut knappen och tryck ÅTERSTÄLL" : "Tryck ÅTERSTÄLL först");
+	}
+}
+
 bool nodstopp_di_sparrar(uint8_t packet_id, const unsigned char *data, unsigned int len) {
 	if (m_lage == NS_OK) {
 		return false;
@@ -197,6 +277,19 @@ bool nodstopp_di_sparrar(uint8_t packet_id, const unsigned char *data, unsigned 
 	case CMD_GENERATOR:
 		// Elverket: start och automatik spärras, status/stopp går igenom.
 		korning = len >= 1 && (data[0] == 1 || data[0] == 3);
+		break;
+	case CMD_VESC_FWD:
+		// 31.9: VESC Tool gick förbi spärren och kunde köra motorerna.
+		korning = !vesc_ar_lasning(data, len);
+		if (korning) {
+			meddela_vesc_sparrad();
+		}
+		break;
+	case CMD_TERMINAL_CMD:
+		korning = terminal_vesc_sparras(data, len);
+		if (korning) {
+			meddela_vesc_sparrad();
+		}
 		break;
 	default:
 		break;

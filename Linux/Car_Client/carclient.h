@@ -201,6 +201,7 @@ private:
     QElapsedTimer mNsFilSkriven;
     bool nodstoppSparrar(const QByteArray &data);
     bool annanStoppSparrar(const QByteArray &data);
+    void meddelaVescSparrad(const QByteArray &data);
     void nodstoppSattLage(NodstoppLage lage, const QString &text);
     void nodstoppSkrivFil();
     void nodstoppSkickaLage();
