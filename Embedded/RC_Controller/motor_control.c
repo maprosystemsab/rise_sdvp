@@ -82,6 +82,7 @@ void motor_set_mode(int _mode) {
 static THD_WORKING_AREA(test_spin_thread_wa, 512);
 static binary_semaphore_t m_test_spin_sem;
 static volatile int m_test_spin_id = -1; // -1 = inget provsnurr pågår
+static volatile bool m_test_spin_avbryt = false; // nödstopp: avbryt provsnurret
 
 static THD_FUNCTION(test_spin_thread, arg) {
 	(void)arg;
@@ -93,7 +94,7 @@ static THD_FUNCTION(test_spin_thread, arg) {
 
 		// VESC släpper motorn om den inte hör något på en stund, så upprepa.
 		systime_t start = chVTGetSystemTime();
-		while (chVTTimeElapsedSinceX(start) < MS2ST(TEST_SPIN_MS)) {
+		while (!m_test_spin_avbryt && chVTTimeElapsedSinceX(start) < MS2ST(TEST_SPIN_MS)) {
 			motor_set_vesc_value(id, TEST_SPIN_DUTY, MOTOR_CONTROL_DUTY);
 			chThdSleepMilliseconds(50);
 		}
@@ -116,9 +117,16 @@ bool motor_test_spin(uint8_t vesc_id) {
 	if (m_test_spin_id >= 0) {
 		return false;
 	}
+	m_test_spin_avbryt = false;
 	m_test_spin_id = vesc_id;
 	chBSemSignal(&m_test_spin_sem);
 	return true;
+}
+
+/** Nödstopp (DI1 och CMD_EMERGENCY_STOP): avbryt ett pågående provsnurr. Inte från
+ * heartbeat, som kan slå till i vila medan någon provar motorerna. */
+void motor_test_spin_avbryt(void) {
+	m_test_spin_avbryt = true;
 }
 
 static void diff_las_sparat(void);

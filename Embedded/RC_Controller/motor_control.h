@@ -49,6 +49,7 @@ void motor_broms(float current);
 bool motor_kor(void);
 void motor_set_vesc_value(int id, float value,motor_control_mode mode);
 bool motor_test_spin(uint8_t vesc_id);
+void motor_test_spin_avbryt(void);
 
 // Function to get actuators by activity
 ACTUATOR* motor_get_actuators_by_activity(uint16_t activity, int* count);

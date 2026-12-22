@@ -80,6 +80,7 @@ static void satt_lage(NS_LAGE lage, const char *text) {
 static void stoppa(void) {
 	// 30.33 (granskningen H2): allt direkt, även en pågående bandvagnsvändning och
 	// styrmotorn (förut motor_rc_adv(fart 0), som ignoreras under vändningen).
+	motor_test_spin_avbryt();
 	motor_nodstopp();
 	generator_nodstopp();
 }

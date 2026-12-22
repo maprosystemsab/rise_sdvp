@@ -348,6 +348,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		// avbruten, drivsidorna duty 0 utan ramp och styrmotorn stilla. Car_Client skickar det
 		// vid nödstopp och när länken till RCS tappas. Låser inget; inget svar.
 		case CMD_EMERGENCY_STOP:
+			motor_test_spin_avbryt();
 			motor_nodstopp();
 			break;
 		
