@@ -207,6 +207,28 @@ void commands_send_packet(unsigned char *data, unsigned int len) {
 	}
 }
 
+/*
+ * Minsta antal databyte (efter [id][kommando]) för kommandon som kör maskinen eller flyttar
+ * dess position. Kortare paket ignoreras: förut lästes resten ur gamla bytes i
+ * mottagningsbufferten och kunde bli gas eller styrning (granskningen 2026-12-22).
+ */
+static unsigned int kortaste_data(CMD_PACKET cmd) {
+	switch (cmd) {
+	case CMD_AP_SET_ACTIVE:			return 1;	// [på][nollställ rutten, får saknas]
+	case CMD_KB_SET_ACTIVE:			return 2;
+	case CMD_HYDRAULIC_MOVE:		return 2;
+	case CMD_IO_BOARD_SET_VALVE:	return 3;
+	case CMD_SET_SERVO_DIRECT:		return 4;
+	case CMD_RC_CONTROL_ADV:		return 5;
+	case CMD_IO_BOARD_SET_PWM_DUTY:	return 5;
+	case CMD_RC_CONTROL:			return 9;
+	case CMD_SET_POS:
+	case CMD_SET_POS_ACK:			return 12;
+	case CMD_SET_ENU_REF:			return 20;
+	default:						return 0;
+	}
+}
+
 /**
  * Process a received buffer with commands and data.
  * This is the main command processing function that parses incoming command packets
@@ -243,6 +265,11 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		return; // RTCM3 data is handled separately
 	}
 
+	// Kortare än [id][kommando]: längden nedan slog förut runt till 4 miljarder.
+	if (len < 2) {
+		return;
+	}
+
 	// Parse the command packet
 	CMD_PACKET packet_id; // Command ID from the packet
 	uint8_t id = 0; // Device ID
@@ -262,6 +289,10 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	// - ID_VEHICLE_CLIENT (vehicle client)
 	if (id == main_id || id == 0 || id == ID_ALL || id == ID_VEHICLE_CLIENT) {
 		int id_ret = main_id; // Default response ID is our main_id
+
+		if (len < kortaste_data(packet_id)) {
+			return;
+		}
 
 #ifdef NODSTOPP_DI1
 		// Nödstoppet på DI1 spärrar körkommandon (nodstopp_di.c)
@@ -529,7 +560,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			commands_set_send_func(func);
 
 			autopilot_set_active(data[0]);
-			if (data[1])
+			if (len >= 2 && data[1])
 				autopilot_reset_state();
 
 			// Send ack
