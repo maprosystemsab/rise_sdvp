@@ -983,7 +983,7 @@ static void send_packet_wrapper(unsigned char *data, unsigned int len) {
 }
 
 static void printf_wrapper(char *str) {
-	commands_printf(str);
+	commands_printf("%s", str);	// texten kommer från VESC:en och kan innehålla %
 }
 
 
