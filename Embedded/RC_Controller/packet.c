@@ -48,7 +48,7 @@ void packet_send_packet(unsigned char *data, unsigned int len, int handler_num) 
 
 	int b_ind = 0;
 
-	if (len <= 256) {
+	if (len <= 255) {	// längden får plats i en byte (256 blev 0 och paketet kastades)
 		handler_states[handler_num].tx_buffer[b_ind++] = 2;
 		handler_states[handler_num].tx_buffer[b_ind++] = len;
 	} else {
