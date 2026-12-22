@@ -305,6 +305,7 @@ void VehicleData::tick(bool connected)
             // Körning medan elverket laddar (2026-12-21): batteriet får laddningen MINUS
             // det drivningen tar, inte hela laddningen.
             mEnergyWh += power * dt / 3600.0;
+            mUsedWh += power * dt / 3600.0;
             if (gen) {
                 mEnergyWh -= mGenChargeW * dt / 3600.0;   // laddat: "förbrukat" minskar
             }
@@ -422,8 +423,8 @@ void VehicleData::tick(bool connected)
 
     mWhPerKm = -1.0;
     mRangeKm = -1.0;
-    if (mDistanceM >= MIN_DISTANCE_FOR_RATE_M && mEnergyWh > 0.0) {
-        mWhPerKm = mEnergyWh / (mDistanceM / 1000.0);
+    if (mDistanceM >= MIN_DISTANCE_FOR_RATE_M && mUsedWh > 0.0) {
+        mWhPerKm = mUsedWh / (mDistanceM / 1000.0);
         if (mCfg.capacityWh > 0.0) {
             mRangeKm = mPercent / 100.0 * mCfg.capacityWh / mWhPerKm;
         }

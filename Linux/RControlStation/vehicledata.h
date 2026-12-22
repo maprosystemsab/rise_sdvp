@@ -118,7 +118,8 @@ private:
     double mGenStoppedAt = -1.0;    // när elverket senast stannade (s), < 0 = inte sedan start
     QList<QPair<double, double>> mVolts; // (tid s, spänning)
     int mCharging = -1;             // -1 vet inte, 0 nej, 1 ja
-    double mEnergyWh = 0.0;
+    double mEnergyWh = 0.0;         // förbrukat minus laddat från elverket (procenten)
+    double mUsedWh = 0.0;           // bara förbrukat (Wh/km och räckvidd)
     double mDistanceM = 0.0;
     double mWhPerKm = -1.0;
     double mRangeKm = -1.0;
