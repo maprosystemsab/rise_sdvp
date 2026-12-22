@@ -723,6 +723,21 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			autopilot_set_active(false);
 			motor_stop();
 
+			// Kortare paket än så tolkades förut ur gamla bytes i mottagningsbufferten och
+			// sparades i flash, och ett för långt loggnamn skrev sönder fälten efter det
+			// (granskningen 2026-12-22). Inget ändras och inget kvitto skickas.
+			// 108 byte före loggnamnet, minst 70 efter (t.o.m. vinkelgivarens kalibrering).
+			{
+				unsigned int namn = 0;
+				while (108 + namn < len && data[108 + namn] != '\0') {
+					namn++;
+				}
+				if (namn > LOG_NAME_MAX_LEN || 108 + namn + 1 + 70 > len) {
+					commands_printf("Write: trasigt paket (%u byte), installningarna andras inte", len);
+					break;
+				}
+			}
+
 			int32_t ind = 0;
 			main_config.mag_use = data[ind++];
 			main_config.mag_comp = data[ind++];
@@ -820,8 +835,9 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 				main_config.vehicle.degreeinterval = l;
 #endif
 			}
-			float deadband= buffer_get_float32_auto(data, &ind);
-			main_config.vehicle.deadband =deadband;
+			if (ind + 4 <= (int32_t)len) {	// saknas i äldre RControlStation
+				main_config.vehicle.deadband = buffer_get_float32_auto(data, &ind);
+			}
 
 			// Fälten nedan finns bara i nyare RControlStation, och RControlStation
 			// skickar i dag bara t.o.m. aktuatorerna. Läs ett fält bara om det finns i
