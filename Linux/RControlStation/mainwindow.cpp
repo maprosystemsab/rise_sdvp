@@ -388,6 +388,7 @@ MainWindow::MainWindow(QWidget *parent) :
     mSupportedFirmwares.append(qMakePair(31, 6)); // + elverket: första startförsöket vevar längre (vevtid1 6 s)
     mSupportedFirmwares.append(qMakePair(31, 7)); // + elverkets laddmål (gen mal 75 %, räknat i Ah)
     mSupportedFirmwares.append(qMakePair(31, 8)); // + överspänningsskyddet tål last som försvinner, mal högst 75 %
+    mSupportedFirmwares.append(qMakePair(32, 0)); // + elverkets uppvärmning 1 min, sedan full laddning
 
     ui->mapStreamNmeaFollowBox->setChecked(true);
 
@@ -654,9 +655,9 @@ MainWindow::MainWindow(QWidget *parent) :
         genLayout->addWidget(mGenButton);
         // Automatisk start när batteriet blir lågt (styrkortets `gen startspanning`)
         // och stopp när det är fullt. Står den på startar Hondan utan förvarning.
-        // Sommar: hoppa över vinterstartens uppvärmning (syns bara medan den pågår).
+        // Hoppa över uppvärmningen (32.0: 1 min, syns bara medan den pågår).
         mGenHoppaButton = new QPushButton("Hoppa över uppvärmningen", mGenBox);
-        mGenHoppaButton->setToolTip("Varmt ute? Börja ladda med full ström direkt.");
+        mGenHoppaButton->setToolTip("Hondan går först en minut utan laddning. Är den redan varm: börja ladda direkt.");
         mGenHoppaButton->setVisible(false);
         genLayout->addWidget(mGenHoppaButton);
         connect(mGenHoppaButton, &QPushButton::clicked, this, [this]() { genSkicka(6); });

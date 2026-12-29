@@ -125,12 +125,12 @@ static float m_laddmax_a = 70.0f;	// högsta bromsström i motorn (Maxim+ l_in_c
 #define GEN_HOPP_VANTA_MS	200	// 31.8: så länge ett hopp får vänta på att lasten som försvann syns på CAN
 #define GEN_TRAPPA_MIN		0.15f	// minsta andel av laddströmmen i nedtrappningen (så att `full` nås)
 static float m_ladd_ramp_s = 3.0f;
-// Varmladdning: Hondans avgaser går (vintertid, flexslangen flyttad) genom en ljuddämpare
-// under batterierna. Börja därför med låg laddström medan batterierna värms – LiFePO4 tål
-// inte full laddning under 0 °C. Ingen batterigivare finns, så det styrs på tid.
-// `gen varmtid 0` stänger av (sommar).
-static float m_varm_vila_min = 5.0f;	// minuter utan laddning efter start: Hondan värmer batterierna (0 = av)
-static float m_varm_min = 5.0f;	// sedan minuter med låg ström (0 = av)
+// Uppvärmning. 32.0 (Jonte 2026-12-29): avgaserna värmer inte batterierna längre, bara Hondan
+// ska bli ljummen: 1 min utan laddning, sedan rampas strömmen upp till `ladd`. Förut 5 min utan
+// laddning och 5 min med 5 A. OBS: ingen batterigivare finns och tiden skyddar inte batterierna
+// mot kyla. LiFePO4 ska inte laddas under 0 °C; då finns `gen varmtid` och `gen varmladd` kvar.
+static float m_varm_vila_min = 1.0f;	// minuter utan laddning efter start: Hondan blir varm (0 = av)
+static float m_varm_min = 0.0f;	// sedan minuter med låg ström (0 = av)
 static volatile bool m_hoppa_varm = false;	// föraren hoppade över uppvärmningen (gäller till nästa start)
 static float m_varm_a = 5.0f;		// laddström under varmladdningen
 #define GEN_VARM_RAMP_S		60.0f	// sedan upp till `ladd` på en minut
@@ -906,8 +906,8 @@ static THD_FUNCTION(gen_thread, arg) {
 			break;
 
 		case GEN_LADDAR: {
-			// Vinterstart: först `varmvila` min utan laddning (Hondan går och värmer),
-			// sedan `varmtid` min med `varmladd` A, sedan upp till full laddström.
+			// Uppvärmning: först `varmvila` min utan laddning (Hondan blir varm), sedan
+			// `varmtid` min med `varmladd` A (0 = hoppas över), sedan upp till full laddström.
 			const float vila_s = (m_varm_vila_min > 0.01f && !m_hoppa_varm) ? m_varm_vila_min * 60.0f : 0.0f;
 			const bool vilar = t < vila_s;
 			const float tl = t - vila_s;	// tid sedan laddningen började
@@ -1134,9 +1134,9 @@ static void terminal_gen(int argc, const char **argv) {
 		float kvar = 0.0f;
 		int fas = varm_fas(&kvar);
 		if (fas == 1) {
-			commands_printf("  Varmer upp utan laddning: %.0f min kvar (gen hoppa = full laddning nu)", (double)(kvar / 60.0f));
+			commands_printf("  Varmer upp utan laddning: %.1f min kvar (gen hoppa = full laddning nu)", (double)(kvar / 60.0f));
 		} else if (fas == 2) {
-			commands_printf("  Varmladdning: %.1f A, %.0f min kvar (gen hoppa = full laddning nu)",
+			commands_printf("  Varmladdning: %.1f A, %.1f min kvar (gen hoppa = full laddning nu)",
 					(double)fminf(m_varm_a, m_ladd_a), (double)(kvar / 60.0f));
 		}
 	}

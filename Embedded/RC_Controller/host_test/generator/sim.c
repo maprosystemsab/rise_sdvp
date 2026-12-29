@@ -68,7 +68,12 @@ int main(void){
   printf("TEST 7: ingen kontakt med föraren (tapp 2 s)\n"); nollstall(); m_tapp_s=2; generator_start(); kor(8); sim_timeout=true; kor(9); rapport("tappad länk"); if(gar||m_fel!=GEN_FEL_INGEN_KONTAKT) fel++; m_tapp_s=120;
   printf("TEST 8: automatik startar under 48 V\n"); nollstall(); m_start_v=48; st.v_in=47; generator_auto(true); kor(8); if(m_lage!=GEN_AV) fel++; kor(32); rapport("auto efter 30 s under"); if(m_lage!=GEN_LADDAR) fel++; m_start_v=0; st.v_in=51;
   printf("TEST 8b: kort spänningsdipp (gaspådrag) startar inte\n"); nollstall(); m_start_v=49.5; st.v_in=48; generator_auto(true); kor(10); st.v_in=51; kor(1); st.v_in=48; kor(25); rapport("dipp"); if(m_lage!=GEN_AV) fel++; st.v_in=51; m_start_v=0;
-  printf("TEST 9: vinterstart: först ingen laddning (varmvila), sedan låg ström, sedan full\n"); nollstall(); generator_start(); kor(8); printf("    varmvila: batteriström efter 8 s = %.1f A (motor %.1f A), läge %d\n", batt(), cmd_brake, m_lage); if(m_lage!=GEN_LADDAR||fabsf(batt())>0.05f) fel++;
+  printf("TEST 9 (32.0): grundvärdena: 1 min utan laddning, sedan rampas strömmen upp\n"); nollstall(); if(m_varm_vila_min!=1.0f||m_varm_min!=0.0f) fel++;
+  generator_start(); { int s1=0; while(m_lage!=GEN_LADDAR&&s1<20){ kor(1); s1++; } } kor(55); printf("    55 s: batteriström %.1f A\n", batt()); if(m_lage!=GEN_LADDAR||fabsf(batt())>0.05f) fel++;
+  kor(8); printf("    63 s: batteriström %.1f A (på väg upp)\n", batt()); if(batt()<0.5f||batt()>m_ladd_a-1.0f) fel++;
+  kor(17); printf("    80 s: batteriström %.1f A\n", batt()); if(fabsf(batt()-m_ladd_a)>0.05f||m_fel!=GEN_FEL_INGET) fel++; generator_stopp(); kor(6);
+  m_varm_min=5; m_varm_vila_min=5;
+  printf("TEST 9a: vinterstart: först ingen laddning (varmvila), sedan låg ström, sedan full\n"); nollstall(); generator_start(); kor(8); printf("    varmvila: batteriström efter 8 s = %.1f A (motor %.1f A), läge %d\n", batt(), cmd_brake, m_lage); if(m_lage!=GEN_LADDAR||fabsf(batt())>0.05f) fel++;
   kor(m_varm_vila_min*60); printf("    efter varmvila %.0f min: batteriström = %.1f A\n", m_varm_vila_min, batt()); if(m_lage!=GEN_LADDAR||fabsf(batt()-m_varm_a)>0.05f) fel++;
   kor(m_varm_min*60+70); printf("    batteriström efter %.0f min = %.1f A (motor %.1f A)\n", m_varm_vila_min+m_varm_min+1.2f, batt(), cmd_brake); if(fabsf(batt()-m_ladd_a)>0.05f) fel++;
   generator_stopp(); kor(6); m_varm_min=0; m_varm_vila_min=0; nollstall(); generator_start(); kor(22); printf("    varmtid 0 (sommar): batteriström efter 22 s = %.1f A\n", batt()); if(fabsf(batt()-m_ladd_a)>0.05f) fel++;
