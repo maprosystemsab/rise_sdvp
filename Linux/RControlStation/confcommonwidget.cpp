@@ -158,7 +158,8 @@ void ConfCommonWidget::getConfGui(MAIN_CONFIG &conf)
 
     conf.log_rate_hz = ui->confLogRateBox->value();
     conf.log_en = ui->confLogEnBox->isChecked();
-    strcpy(conf.log_name, ui->confLogNameEdit->text().toLocal8Bit().data());
+    // Högst LOG_NAME_MAX_LEN tecken: ett längre namn skrev förut förbi fältet i minnet.
+    qstrncpy(conf.log_name, ui->confLogNameEdit->text().toLocal8Bit().constData(), sizeof(conf.log_name));
 
     if (ui->confLogUartOffButton->isChecked()) {
         conf.log_mode_ext = LOG_EXT_OFF;

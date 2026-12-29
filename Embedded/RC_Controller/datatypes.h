@@ -265,6 +265,7 @@ typedef enum {
     CMD_GET_VINKEL = 150,       // 30.12: vinkelgivaren (mV, grader, status) utan att nollställa säkerhetstiden
     CMD_GENERATOR = 152,        // 30.27: elverket [op u8: 0 status, 1 start, 2 stopp, 3 auto på, 4 auto av, 5 nödstopp, 6 hoppa över uppvärmningen (30.31)] -> status (generator.h)
     CMD_SET_AUTOCENTRERING = 151, // 30.18: [på u8] autocentrering på/av, sparas i styrkortet
+    CMD_PI_LIV = 153,           // 31.9: [id][153] från Pi:n varje sekund, även utan klient: slår på Pi-vakten (elverket stoppas efter 5 s tystnad på USB). Nollställer INTE heartbeat. Inget svar.
 
 	// Mote commands
 	CMD_MOTE_UBX_START_BASE = 200,

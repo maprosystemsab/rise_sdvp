@@ -207,6 +207,28 @@ void commands_send_packet(unsigned char *data, unsigned int len) {
 	}
 }
 
+/*
+ * Minsta antal databyte (efter [id][kommando]) för kommandon som kör maskinen eller flyttar
+ * dess position. Kortare paket ignoreras: förut lästes resten ur gamla bytes i
+ * mottagningsbufferten och kunde bli gas eller styrning (granskningen 2026-12-22).
+ */
+static unsigned int kortaste_data(CMD_PACKET cmd) {
+	switch (cmd) {
+	case CMD_AP_SET_ACTIVE:			return 1;	// [på][nollställ rutten, får saknas]
+	case CMD_KB_SET_ACTIVE:			return 2;
+	case CMD_HYDRAULIC_MOVE:		return 2;
+	case CMD_IO_BOARD_SET_VALVE:	return 3;
+	case CMD_SET_SERVO_DIRECT:		return 4;
+	case CMD_RC_CONTROL_ADV:		return 5;
+	case CMD_IO_BOARD_SET_PWM_DUTY:	return 5;
+	case CMD_RC_CONTROL:			return 9;
+	case CMD_SET_POS:
+	case CMD_SET_POS_ACK:			return 12;
+	case CMD_SET_ENU_REF:			return 20;
+	default:						return 0;
+	}
+}
+
 /**
  * Process a received buffer with commands and data.
  * This is the main command processing function that parses incoming command packets
@@ -243,6 +265,11 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		return; // RTCM3 data is handled separately
 	}
 
+	// Kortare än [id][kommando]: längden nedan slog förut runt till 4 miljarder.
+	if (len < 2) {
+		return;
+	}
+
 	// Parse the command packet
 	CMD_PACKET packet_id; // Command ID from the packet
 	uint8_t id = 0; // Device ID
@@ -262,6 +289,10 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	// - ID_VEHICLE_CLIENT (vehicle client)
 	if (id == main_id || id == 0 || id == ID_ALL || id == ID_VEHICLE_CLIENT) {
 		int id_ret = main_id; // Default response ID is our main_id
+
+		if (len < kortaste_data(packet_id)) {
+			return;
+		}
 
 #ifdef NODSTOPP_DI1
 		// Nödstoppet på DI1 spärrar körkommandon (nodstopp_di.c)
@@ -317,6 +348,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		// avbruten, drivsidorna duty 0 utan ramp och styrmotorn stilla. Car_Client skickar det
 		// vid nödstopp och när länken till RCS tappas. Låser inget; inget svar.
 		case CMD_EMERGENCY_STOP:
+			motor_test_spin_avbryt();
 			motor_nodstopp();
 			break;
 		
@@ -529,7 +561,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			commands_set_send_func(func);
 
 			autopilot_set_active(data[0]);
-			if (data[1])
+			if (len >= 2 && data[1])
 				autopilot_reset_state();
 
 			// Send ack
@@ -723,6 +755,21 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			autopilot_set_active(false);
 			motor_stop();
 
+			// Kortare paket än så tolkades förut ur gamla bytes i mottagningsbufferten och
+			// sparades i flash, och ett för långt loggnamn skrev sönder fälten efter det
+			// (granskningen 2026-12-22). Inget ändras och inget kvitto skickas.
+			// 108 byte före loggnamnet, minst 70 efter (t.o.m. vinkelgivarens kalibrering).
+			{
+				unsigned int namn = 0;
+				while (108 + namn < len && data[108 + namn] != '\0') {
+					namn++;
+				}
+				if (namn > LOG_NAME_MAX_LEN || 108 + namn + 1 + 70 > len) {
+					commands_printf("Write: trasigt paket (%u byte), installningarna andras inte", len);
+					break;
+				}
+			}
+
 			int32_t ind = 0;
 			main_config.mag_use = data[ind++];
 			main_config.mag_comp = data[ind++];
@@ -820,8 +867,9 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 				main_config.vehicle.degreeinterval = l;
 #endif
 			}
-			float deadband= buffer_get_float32_auto(data, &ind);
-			main_config.vehicle.deadband =deadband;
+			if (ind + 4 <= (int32_t)len) {	// saknas i äldre RControlStation
+				main_config.vehicle.deadband = buffer_get_float32_auto(data, &ind);
+			}
 
 			// Fälten nedan finns bara i nyare RControlStation, och RControlStation
 			// skickar i dag bara t.o.m. aktuatorerna. Läs ett fält bara om det finns i
@@ -955,7 +1003,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			buffer_append_int16(m_send_buffer, main_cfg_tmp.log_rate_hz, &send_index);
 			m_send_buffer[send_index++] = main_cfg_tmp.log_en;
 			strcpy((char*)(m_send_buffer + send_index), main_cfg_tmp.log_name);
-			send_index += strlen(main_config.log_name) + 1;
+			send_index += strlen(main_cfg_tmp.log_name) + 1;
 			m_send_buffer[send_index++] = main_cfg_tmp.log_mode_ext;
 			buffer_append_uint32(m_send_buffer, main_cfg_tmp.log_uart_baud, &send_index);
 
@@ -1715,10 +1763,17 @@ void commands_printf_log_usb(char* format, ...) {
 }
 
 void commands_forward_vesc_packet(unsigned char *data, unsigned int len) {
-	m_send_buffer[0] = main_id;
-	m_send_buffer[1] = CMD_VESC_FWD;
-	memcpy(m_send_buffer + 2, data, len);
-	commands_send_packet((unsigned char*)m_send_buffer, len + 2);
+	// Egen buffert: anropas från CAN-tråden och skrev förut i m_send_buffer medan
+	// USB-tråden byggde ett svar där (trasigt tillstånd med rätt checksumma).
+	static uint8_t fwd_buffer[PACKET_MAX_PL_LEN];
+
+	if (len > sizeof(fwd_buffer) - 2) {
+		return;
+	}
+	fwd_buffer[0] = main_id;
+	fwd_buffer[1] = CMD_VESC_FWD;
+	memcpy(fwd_buffer + 2, data, len);
+	commands_send_packet(fwd_buffer, len + 2);
 }
 
 void commands_send_nmea(unsigned char *data, unsigned int len) {

@@ -277,7 +277,7 @@ void terminal_process_string(char *str) {
 			if (callbacks[i].arg_names) {
 				commands_printf("%s %s", callbacks[i].command, callbacks[i].arg_names);
 			} else {
-				commands_printf(callbacks[i].command);
+				commands_printf("%s", callbacks[i].command);
 			}
 
 			if (callbacks[i].help) {

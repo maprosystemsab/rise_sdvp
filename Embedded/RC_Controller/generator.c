@@ -40,6 +40,9 @@
 	31.8: överspänningsskyddets hopp (2 V mellan två varv) räknar bort det som last som försvann
 	förklarar (`inre` · övriga strömmens minskning: släppt spak, länktapp, nödbroms) och väntar högst
 	0,2 s på att minskningen hörs på CAN. `maxspanning` löser ut direkt som förut. `mal` högst 75 %.
+	31.9: förklaringen räknar också med den högsta övriga strömmen de senaste 200 ms (strömmen kan höras
+	några varv före spänningen), mot den lägsta spänningen under lasten så att ett batteribortfall strax
+	efter en släppt last löser ut lika snabbt som förut.
 
 	Säkerhet:
 	  - stoppkabeln är jordad i alla lägen utom VEVAR/KOLLAR/PAUS/LADDAR;
@@ -52,6 +55,8 @@
 	    nedtrappningen inte pendlar mot batteriets inre resistans och `gen hoppa` rampar;
 	  - nödstopp (generator_nodstopp) -> direkt FEL;
 	  - inga förarkommandon på `tapp` sekunder -> stopp (0 = av; automatiken undantagen);
+	  - 31.9: Pi:n tyst på USB i 5 s -> stopp och FEL, även i automatiken (bara när Pi:n skickat
+	    CMD_PI_LIV, som Car_Client gör varje sekund);
 	  - drivningens duty begränsas till `tak` medan elverket startar och går.
 
 	Inställningarna ändras live med terminalkommandot `gen` och nollställs vid omstart
@@ -151,6 +156,15 @@ static float m_vin_forra = 0.0f;		// för spänningshoppet
 static float m_ovriga_forra = 0.0f;		// 31.8: övriga VESC:ars ström förra varvet
 static systime_t m_hopp_sedan = 0;		// 31.8: ett ännu oförklarat hopp sågs då (0 = inget)
 static float m_hopp_bas_v = 0.0f, m_hopp_bas_a = 0.0f;	// 31.8: spänning och övrig ström före hoppet
+// 31.9: de senaste varven. Den lägre strömmen (STATUS 4) kan höras några varv FÖRE den högre
+// spänningen (STATUS 5); då var lasten redan borta ur m_ovriga_forra när hoppet sågs.
+#define GEN_HOPP_A_FONSTER_MS	200	// så långt bakåt söks den högsta övriga strömmen
+#define GEN_HOPP_V_FONSTER_MS	400	// och den lägsta spänningen (längre: ingen gammal ström utan sin egen spänning)
+#define GEN_HOPP_VARV			(GEN_HOPP_V_FONSTER_MS / GEN_PERIOD_MS + 1)
+static struct { systime_t tid; float v, a; } m_hopp_hist[GEN_HOPP_VARV];	// v = 0: tom
+static int m_hopp_idx = 0;
+static bool m_hopp_hist_ok = false;	// 31.9: hoppet förklarat av historiken, följs en stund till
+static float m_hopp_min_v = 0.0f, m_hopp_max_a = 0.0f;	// 31.9: lägsta spänning/högsta ström ur historiken vid hoppet
 static float m_start_v = 49.5f;		// automatiken: starta under denna spänning (0 = av); 4 × 12 V LiFePO4 ≈ 20 %
 #define GEN_AUTO_LAG_MS		30000	// spänningen ska ha legat under startspanning så här länge (inte en spik vid gaspådrag)
 static float m_tapp_s = 120.0f;		// stoppa efter så lång tid utan förarkommandon (0 = av)
@@ -168,6 +182,14 @@ static float m_laddat_ah = 0.0f;	// laddat sedan start (netto: elverket minus ö
 static float m_inre_r = 0.065f;
 #define GEN_KOMP_MAX_V		4.0f	// lastkompenseringen högst så här mycket (orimlig ström ska inte skena)
 static float m_ovriga_a = 0.0f;	// övriga VESC:ars batteriström (A, positiv = drar ur batteriet)
+
+// 31.9: Pi-vakten. Går Pi:n ned (hängd, strömlös, Car_Client död) kan ingen stoppa elverket.
+// Vakten slås på först när CMD_PI_LIV hörts: äldre Car_Client är helt tyst utan ansluten klient,
+// och då ska automatiken få gå. Sedan räknas ALL trafik från Pi:n som kontakt.
+#define GEN_PI_TYST_MS			5000
+static volatile bool m_pi_vakt = false;
+static volatile bool m_pi_borta = false;	// ligger kvar tills Pi:n hörs igen
+static volatile systime_t m_pi_tid = 0;
 
 static volatile GEN_LAGE m_lage = GEN_AV;
 static volatile GEN_FEL m_fel = GEN_FEL_INGET;
@@ -230,6 +252,7 @@ static const char *fel_namn(GEN_FEL f) {
 	case GEN_FEL_OVERSPANNING: return "overspanning (batteriet bortkopplat?)";
 	case GEN_FEL_SPANNING: return "batterispanning fran Maxim+ saknas eller orimlig";
 	case GEN_FEL_STANNAR_INTE: return "Hondan stannar inte (stoppkabel/rela?)";
+	case GEN_FEL_PI_BORTA: return "ingen kontakt med Pi:n (Car_Client/robotd tyst eller omstartad)";
 	}
 	return "?";
 }
@@ -286,6 +309,41 @@ static float ovriga_strom_a(void) {
 		}
 	}
 	return sum;
+}
+
+/** 31.9: spara varvets spänning och övriga ström (bara färska värden). */
+static void hopp_spara(void) {
+	m_hopp_idx = (m_hopp_idx + 1) % GEN_HOPP_VARV;
+	m_hopp_hist[m_hopp_idx].tid = chVTGetSystemTimeX();
+	m_hopp_hist[m_hopp_idx].v = m_vin;
+	m_hopp_hist[m_hopp_idx].a = m_ovriga_a;
+}
+
+/** 31.9: lägsta spänningen och högsta övriga strömmen före hoppet (utgå från förra varvet). */
+static void hopp_sok(void) {
+	m_hopp_min_v = m_hopp_bas_v;
+	m_hopp_max_a = m_hopp_bas_a;
+	for (int i = 0;i < GEN_HOPP_VARV;i++) {
+		if (m_hopp_hist[i].v < 1.0f) {
+			continue;
+		}
+		const uint32_t alder = ms_sedan(m_hopp_hist[i].tid);
+		if (alder <= GEN_HOPP_V_FONSTER_MS && m_hopp_hist[i].v < m_hopp_min_v) {
+			m_hopp_min_v = m_hopp_hist[i].v;
+		}
+		if (alder <= GEN_HOPP_A_FONSTER_MS && m_hopp_hist[i].a > m_hopp_max_a) {
+			m_hopp_max_a = m_hopp_hist[i].a;
+		}
+	}
+}
+
+/** 31.8: det som `bas_a` -> dagens övriga ström förklarar av en spänningshöjning (V). */
+static float hopp_forklarat(float bas_a) {
+	float v = m_inre_r * (bas_a - m_ovriga_a);
+	if (v < 0.0f) {
+		return 0.0f;
+	}
+	return v > GEN_KOMP_MAX_V ? GEN_KOMP_MAX_V : v;
 }
 
 /** 31.7: spänningen just nu omräknad till vila (lastens spänningsfall tillagt). */
@@ -536,6 +594,19 @@ void generator_auto(bool pa) {
 	m_auto = pa;
 }
 
+void generator_pi_hord(bool livssignal) {
+	m_pi_tid = chVTGetSystemTimeX();
+	if (m_pi_borta) {
+		// Tillbaka. Vakten börjar om: kom något annat program (äldre Car_Client, robotd utan
+		// livssignal) ska det inte ge falska stopp nästa gång det är tyst.
+		m_pi_vakt = false;
+		m_pi_borta = false;
+	}
+	if (livssignal) {
+		m_pi_vakt = true;
+	}
+}
+
 GEN_LAGE generator_lage(void) {
 	return m_lage;
 }
@@ -725,9 +796,20 @@ static THD_FUNCTION(gen_thread, arg) {
 			}
 		}
 
+		// 31.9: Pi-vakten, även i automatiken. Vanliga stoppvägen; felet ligger kvar tills föraren
+		// startar eller stoppar, och automatiken startar inget så länge Pi:n är borta.
+		if (m_pi_vakt && !m_pi_borta && ms_sedan(m_pi_tid) > GEN_PI_TYST_MS) {
+			m_pi_borta = true;
+			if (far_ga()) {
+				m_fel = GEN_FEL_PI_BORTA;
+				commands_printf("Elverk: Pi:n har varit tyst i %d s, stoppar", GEN_PI_TYST_MS / 1000);
+				satt_lage(GEN_STOPPAR);
+			}
+		}
+
 		// Batteriautomatiken: spänningen ska ha legat under startspanning i GEN_AUTO_LAG_MS
 		// (spänningen sjunker tillfälligt vid gaspådrag och ska inte starta Hondan).
-		bool under = m_auto && m_status_ok && m_vin_ok && m_start_v > 1.0f && m_lage == GEN_AV &&
+		bool under = m_auto && !m_pi_borta && m_status_ok && m_vin_ok && m_start_v > 1.0f && m_lage == GEN_AV &&
 				m_vin < m_start_v;
 		if (!under) {
 			auto_under_sedan = 0;
@@ -779,26 +861,35 @@ static THD_FUNCTION(gen_thread, arg) {
 		if (vakta) {
 			bool over_max = m_maxspanning_v > 1.0f && m_vin > m_maxspanning_v;
 			bool hopp = false;
-			if (m_hopp_sedan == 0 && m_vin_forra > 1.0f && (m_vin - m_vin_forra) > GEN_VIN_HOPP_V) {
+			if ((m_hopp_sedan == 0 || m_hopp_hist_ok) && m_vin_forra > 1.0f && (m_vin - m_vin_forra) > GEN_VIN_HOPP_V) {
 				m_hopp_sedan = chVTGetSystemTimeX();
 				if (m_hopp_sedan == 0) {
 					m_hopp_sedan = 1;
 				}
 				m_hopp_bas_v = m_vin_forra;
 				m_hopp_bas_a = m_ovriga_forra;
+				m_hopp_hist_ok = false;
+				hopp_sok();
 			}
 			float forklarat = 0.0f;
 			if (m_hopp_sedan != 0) {
-				forklarat = m_inre_r * (m_hopp_bas_a - m_ovriga_a);
-				if (forklarat < 0.0f) {
-					forklarat = 0.0f;
-				} else if (forklarat > GEN_KOMP_MAX_V) {
-					forklarat = GEN_KOMP_MAX_V;
-				}
+				forklarat = hopp_forklarat(m_hopp_bas_a);
 				if ((m_vin - m_hopp_bas_v) - forklarat <= GEN_VIN_HOPP_V) {
 					m_hopp_sedan = 0;	// förklarat av lasten (eller övergående)
 				} else if (ms_sedan(m_hopp_sedan) >= GEN_HOPP_VANTA_MS) {
-					hopp = true;
+					// 31.9: innan det löser ut: förklaras hela höjningen sedan den lägsta spänningen under
+					// lasten av den högsta strömmen de senaste 200 ms? Faller batteriet bort strax efter
+					// att en last släppts är lastens del redan förbrukad, så det löser ut som förut.
+					// Först här, inte tidigare, och kollat i 0,2 s till: spänningen från lasten kan komma
+					// efter batteriets hopp.
+					const float forklarat_hist = hopp_forklarat(m_hopp_max_a);
+					if ((m_vin - m_hopp_min_v) - forklarat_hist > GEN_VIN_HOPP_V) {
+						hopp = true;
+					} else if (ms_sedan(m_hopp_sedan) >= 2 * GEN_HOPP_VANTA_MS) {
+						m_hopp_sedan = 0;
+					} else {
+						m_hopp_hist_ok = true;
+					}
 				}
 			}
 			if (over_max || hopp) {
@@ -813,6 +904,9 @@ static THD_FUNCTION(gen_thread, arg) {
 		}
 		m_vin_forra = (m_status_ok && m_vin_farsk) ? m_vin : 0.0f;
 		m_ovriga_forra = m_ovriga_a;
+		if (m_vin_forra > 1.0f) {
+			hopp_spara();
+		}
 
 		// 30.32: utan färsk och rimlig batterispänning verkar varken `full`, nedtrappningen eller
 		// överspänningsskyddet: släpp och fel (gäller vevning och laddning; tyst CAN tas ovan).

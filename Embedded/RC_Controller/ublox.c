@@ -1055,7 +1055,11 @@ static THD_FUNCTION(process_thread, arg) {
 					m_decoder_state.ubx_len |= ch << 8;
 					m_decoder_state.ubx_ck_a += ch;
 					m_decoder_state.ubx_ck_b += m_decoder_state.ubx_ck_a;
-					m_decoder_state.ubx_pos++;
+					// Ett tappat tecken på serieporten kan ge en längd på upp till 65535, som
+					// förut skrevs förbi bufferten över annat minne. För långt: börja om.
+					if (m_decoder_state.ubx_len <= UBX_BUFFER_SIZE) {
+						m_decoder_state.ubx_pos++;
+					}
 				} else if ((m_decoder_state.ubx_pos - 6) < m_decoder_state.ubx_len) {
 					m_decoder_state.ubx[m_decoder_state.ubx_pos - 6] = ch;
 					m_decoder_state.ubx_ck_a += ch;
@@ -1756,7 +1760,7 @@ static void ubx_decode_mon_ver(uint8_t *msg, int len) {
 		int ind = 40;
 
 		while(ind < len) {
-			commands_printf((const char*)msg + ind);
+			commands_printf("%s", (const char*)msg + ind);
 			ind += 30;
 		}
 

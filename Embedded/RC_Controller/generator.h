@@ -32,6 +32,7 @@ typedef enum {
 	GEN_FEL_OVERSPANNING = 9,	// batterispänningen över `maxspanning` eller hoppar: batteriet tar inte emot
 	GEN_FEL_SPANNING = 10,		// 30.32: Maxim+ batterispänning (STATUS 5) saknas, är gammal eller orimlig (utanför 40-58 V)
 	GEN_FEL_STANNAR_INTE = 11,	// 30.32: Hondan går fortfarande 6 s efter stopp (stoppkabel/relä/Lisp?)
+	GEN_FEL_PI_BORTA = 12,		// 31.9: Pi:n (Car_Client/robotd) har varit tyst på USB i 5 s
 } GEN_FEL;
 
 void generator_init(void);
@@ -40,6 +41,8 @@ void generator_stopp(void);
 void generator_nodstopp(void);		// nödstoppet: stoppa direkt, även mitt i start
 void generator_hoppa_uppvarmning(void);	// sommar: hoppa över varmvila/varmtid i pågående laddning
 void generator_auto(bool pa);		// batteriautomatik: start under / stopp över spänningsgränser
+// 31.9: ett paket kom från Pi:n på USB (comm_usb.c). livssignal = CMD_PI_LIV, som slår på Pi-vakten.
+void generator_pi_hord(bool livssignal);
 GEN_LAGE generator_lage(void);
 GEN_FEL generator_fel(void);
 // 1.0 normalt; mindre (gen tak) medan elverket startar eller går, så att drivningen

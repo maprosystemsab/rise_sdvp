@@ -86,6 +86,21 @@ int main(void) {
 		       main_config.vehicle.sensors, main_config.vehicle.state_controls,
 		       main_config.vehicle.heartbeat_maxtime, main_config.vehicle.actuators, vesc_calls);
 	}
+	// Trasiga paket (granskningen 2026-12-22): inget får ändras.
+	{
+		MAIN_CONFIG fore = main_config;
+		unsigned char rx[1024];
+		rd("rx_old.bin", rx, sizeof(rx));
+		rd("rcs.bin", rx, sizeof(rx));
+		set_main_config(rx, 40);	// avkortat paket
+		printf("Write kort paket: %s\n", memcmp(&fore, &main_config, sizeof(fore)) ? "FEL, inställningarna ändrades" : "OK, inget ändrades");
+		unsigned char lang[1024]; memset(lang, 'A', sizeof(lang));
+		memcpy(lang, rx, 108);
+		lang[108 + 60] = 0;		// loggnamn på 60 tecken (plats för 20)
+		main_config = fore;
+		set_main_config(lang, 500);
+		printf("Write långt loggnamn: %s\n", memcmp(&fore, &main_config, sizeof(fore)) ? "FEL, inställningarna ändrades" : "OK, inget ändrades");
+	}
 	printf("KLART utan krasch\n");
 	return 0;
 }

@@ -388,6 +388,7 @@ MainWindow::MainWindow(QWidget *parent) :
     mSupportedFirmwares.append(qMakePair(31, 6)); // + elverket: första startförsöket vevar längre (vevtid1 6 s)
     mSupportedFirmwares.append(qMakePair(31, 7)); // + elverkets laddmål (gen mal 75 %, räknat i Ah)
     mSupportedFirmwares.append(qMakePair(31, 8)); // + överspänningsskyddet tål last som försvinner, mal högst 75 %
+    mSupportedFirmwares.append(qMakePair(31, 9)); // + elverket stoppas när Pi:n är borta, VESC Tool spärras av nödstoppet
     mSupportedFirmwares.append(qMakePair(32, 0)); // + elverkets uppvärmning 1 min, sedan full laddning
 
     ui->mapStreamNmeaFollowBox->setChecked(true);
@@ -6592,7 +6593,8 @@ void MainWindow::genVisa(const QByteArray &pkt)
                                     "inget generator-ID", "motorn vrids inte",
                                     "ÖVERSPÄNNING (batteriet bortkopplat?)",
                                     "batterispänning från Maxim+ saknas/orimlig",     // 30.32
-                                    "Hondan stannar inte (stoppkabel/relä?)"};        // 30.32
+                                    "Hondan stannar inte (stoppkabel/relä?)",         // 30.32
+                                    "ingen kontakt med Pi:n (Car_Client omstartad?)"}; // 31.9
     // 30.31: [uppvärmningsfas][sekunder kvar u16] sist (äldre firmware: saknas)
     const int fas = pkt.size() >= 18 ? (quint8)pkt[15] : 0;
     const int kvar = pkt.size() >= 18 ? (((quint8)pkt[16] << 8) | (quint8)pkt[17]) : 0;
@@ -6618,7 +6620,7 @@ void MainWindow::genVisa(const QByteArray &pkt)
             t += QString("<br>Laddar till %1 %").arg(mal);
         }
     }
-    if (lage == 6 && fel >= 1 && fel <= 11) {
+    if (lage == 6 && fel >= 1 && fel <= 12) {
         t = QString("<b style='color:#c62828'>FEL: %1</b>").arg(felText[fel]);
     }
     if (hors && lage == 4 && strom < -1.0 && varv > 1000 && volt > 1.0) {

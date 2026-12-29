@@ -22,6 +22,7 @@ struct NsBedomning {
     bool stopp = false;
     bool korning = false;
     bool aterstall = false;
+    bool vesc = false;       // VESC-kommando som kan röra en motor (korning är också sant): säg till användaren
 };
 
 const quint8 NS_ATERSTALL_FLAGGA = 1;

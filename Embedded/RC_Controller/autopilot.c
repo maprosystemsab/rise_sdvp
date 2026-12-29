@@ -301,6 +301,13 @@ void autopilot_clear_route(void) {
 	// Lock mutex for thread-safe access
 	chMtxLock(&m_ap_lock);
 
+	// Rensas rutten under körning stängs autopiloten av: stoppa som i autopilot_set_active.
+	// Förut låg sista gasen kvar tills motorernas och hydraulikens egna tidsgränser (0,5-2 s).
+	if (m_is_active) {
+		motor_stop();
+		motor_ap_stoppad();
+	}
+
 	// Call internal clear_route function
 	clear_route();
 

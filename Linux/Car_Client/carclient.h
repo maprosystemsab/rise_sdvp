@@ -145,6 +145,7 @@ private slots:
     void lageknappLampaTick();
     void kursTick();
     void hinderTick();
+    void apLageMottaget(quint8 id, CAR_STATE state);
     void lankTick();
 //    QString processCommand(QByteArray &data);
 
@@ -200,6 +201,7 @@ private:
     QElapsedTimer mNsFilSkriven;
     bool nodstoppSparrar(const QByteArray &data);
     bool annanStoppSparrar(const QByteArray &data);
+    void meddelaVescSparrad(const QByteArray &data);
     void nodstoppSattLage(NodstoppLage lage, const QString &text);
     void nodstoppSkrivFil();
     void nodstoppSkickaLage();
@@ -241,6 +243,7 @@ private:
     double mHinderStoppM = 2.0;    // autopiloten av
     bool mApOnskad = false;        // senaste kommandot från RCS/robotd: autopiloten på
     bool mApVantar = false;        // lidarn håller autopiloten stilla, startas igen vid fritt
+    bool mApKorde = false;         // styrkortet har sagt att autopiloten kör sedan den startades
     void hinderFilter(QByteArray &data);
     bool grasPaket(const QByteArray &data);
     bool mGrasMeddelat = false;

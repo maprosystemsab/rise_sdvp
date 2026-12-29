@@ -1,9 +1,11 @@
 #include "nodstopp_regel.h"
 
+#include <QList>
 #include <QString>
 
 namespace {
 const quint8 C_TERMINAL_CMD = 1;
+const quint8 C_VESC_FWD = 50;          // VESC Tools protokoll till vald VESC
 const quint8 C_AP_SET_ACTIVE = 59;
 const quint8 C_EMERGENCY_STOP = 76;
 const quint8 C_IO_BOARD_SET_PWM_DUTY = 86;
@@ -23,6 +25,41 @@ qint32 int32At(const QByteArray &d, int ind)
 {
     return (qint32)(((quint32)(quint8)d[ind] << 24) | ((quint32)(quint8)d[ind + 1] << 16) |
                     ((quint32)(quint8)d[ind + 2] << 8) | (quint32)(quint8)d[ind + 3]);
+}
+
+// Bara ren läsning släpps till VESC:en under nödstopp, även inuti COMM_FORWARD_CAN (34).
+// Samma regel som styrkortets (nodstopp_di.c, firmware 31.9).
+bool vescArLasning(QByteArray d)
+{
+    while (d.size() >= 3 && (quint8)d[0] == 34) {
+        d.remove(0, 2);
+    }
+    if (d.isEmpty()) {
+        return false;
+    }
+    switch ((quint8)d[0]) {
+    case 0:                     // FW_VERSION
+    case 4:                     // GET_VALUES
+    case 14: case 15:           // GET_MCCONF, _DEFAULT
+    case 17: case 18:           // GET_APPCONF, _DEFAULT
+    case 31: case 32: case 33:  // GET_DECODED_PPM/ADC/CHUK
+    case 47: case 50: case 51:  // GET_VALUES_SETUP, _SELECTIVE, _SETUP_SELECTIVE
+    case 62:                    // PING_CAN
+    case 65:                    // GET_IMU_DATA
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Terminalen: `vesc ...` utom de VESC-kommandon som bara läser.
+bool terminalVescSparras(const QString &t)
+{
+    if (t != "vesc" && !t.startsWith("vesc ")) {
+        return false;
+    }
+    const QString k = t.mid(5);
+    return k != "fault" && k != "faults" && k != "hw_status" && k != "ping" && k != "help";
 }
 }
 
@@ -69,9 +106,13 @@ NsBedomning nsBedom(const QByteArray &pkt)
         break;
     case C_TERMINAL_CMD: {
         // Samma sak skriven i terminalen: "gen start" / "gen auto pa".
-        const QString t = QString::fromLatin1(pkt.mid(2)).simplified().toLower();
-        b.korning = t.startsWith("gen start") || t.startsWith("gen auto pa");
+        const QString t = QString::fromLatin1(pkt.mid(2).split('\0').first()).simplified().toLower();
+        b.vesc = terminalVescSparras(t);
+        b.korning = t.startsWith("gen start") || t.startsWith("gen auto pa") || b.vesc;
     } break;
+    case C_VESC_FWD:
+        b.vesc = b.korning = !vescArLasning(pkt.mid(2));
+        break;
     default:
         break;
     }

@@ -99,10 +99,25 @@ CarClient::CarClient(QObject *parent) : QObject(parent)
     mHinderTimer = new QTimer(this);
     connect(mHinderTimer, SIGNAL(timeout()), this, SLOT(hinderTick()));
     mHinderTimer->start(50);
+    connect(mPacketInterface, SIGNAL(stateReceived(quint8,CAR_STATE)),
+            this, SLOT(apLageMottaget(quint8,CAR_STATE)));
 
     mKursTimer = new QTimer(this);
     connect(mKursTimer, SIGNAL(timeout()), this, SLOT(kursTick()));
     mKursTimer->start(200);
+
+    // Livssignal till styrkortet varje sekund, även utan ansluten klient (firmware 31.9: elverket
+    // stoppas när Pi:n varit tyst i 5 s). Äldre firmware ignorerar kommandot.
+    QTimer *livTimer = new QTimer(this);
+    connect(livTimer, &QTimer::timeout, this, [this]() {
+        if (mSerialPort->isOpen()) {
+            QByteArray liv;
+            liv.append((char)255);
+            liv.append((char)153);    // CMD_PI_LIV
+            mPacketInterface->sendPacket(liv);
+        }
+    });
+    livTimer->start(1000);
 
     // Länkvakten mot RControlStation (se lankTick).
     mLankTimer = new QTimer(this);
@@ -1356,7 +1371,26 @@ bool CarClient::annanStoppSparrar(const QByteArray &data)
         qWarning() << "Stoppet från stoppkanalen ÅTERSTÄLLT av föraren";
         nodstoppSkickaLage();
     }
+    if (sparras) {
+        meddelaVescSparrad(data);
+    }
     return sparras;
+}
+
+// VESC Tool och `vesc` i terminalen är tysta när de spärras: säg varför, högst en gång per sekund.
+void CarClient::meddelaVescSparrad(const QByteArray &data)
+{
+    static QElapsedTimer senast;
+    if (!nsBedom(data).vesc || (senast.isValid() && senast.elapsed() < 1000)) {
+        return;
+    }
+    senast.start();
+    QByteArray printf;
+    printf.append((char)(mCarId >= 0 ? mCarId : 0));
+    printf.append((char)CMD_PRINTF);
+    printf.append(QString("Nödstopp: VESC-kommandot SPÄRRAT (bara läsning går). %1")
+                      .arg(mNsLage == NS_INTRYCKT ? "Dra ut knappen och tryck ÅTERSTÄLL" : "Tryck ÅTERSTÄLL först").toUtf8());
+    skickaTillKlienter(printf);
 }
 
 void CarClient::tcpConnectionChanged(bool connected, QString address)
@@ -1799,6 +1833,7 @@ bool CarClient::nodstoppSparrar(const QByteArray &data)
             qWarning() << "Nödstopp: spärrade kommando" << (quint8)data[1];
             senastLoggat.start();
         }
+        meddelaVescSparrad(data);
     }
     return u.sparras;
 }
@@ -2010,7 +2045,9 @@ void CarClient::hinderTick()
     if (apStopp && mApOnskad) {
         mApVantar = true;
     }
-    if (mNsLage != NS_AV && mNsLage != NS_OK) {
+    // Inte heller efter STOPP från en annan dator (stoppkanalen): förut startade autopiloten
+    // om av sig själv här, förbi spärren, när hindret försvann (granskningen 2026-12-22).
+    if ((mNsLage != NS_AV && mNsLage != NS_OK) || mAnnanStoppat) {
         mApOnskad = false;
         mApVantar = false;
     }
@@ -2023,6 +2060,7 @@ void CarClient::hinderTick()
     } else if (fritt.elapsed() >= 3000) {
         fritt.invalidate();
         mApVantar = false;
+        mApKorde = false;
         hinderMeddela("Lidarstopp: fritt — autopiloten fortsätter");
         QByteArray ap;
         ap.append((char)255); ap.append((char)59); ap.append((char)1);   // autopiloten på
@@ -2096,6 +2134,12 @@ bool CarClient::grasPaket(const QByteArray &data)
 
 void CarClient::hinderFilter(QByteArray &data)
 {
+    // STOPP/ÅTERSTÄLL (76): autopiloten ska inte fortsätta av sig själv när det blir fritt.
+    if (data.size() >= 2 && (quint8)data[1] == NS_CMD_EMERGENCY_STOP) {
+        mApOnskad = false;
+        mApVantar = false;
+        return;
+    }
     if (!mHinderPa || data.size() < 3) {
         return;
     }
@@ -2105,6 +2149,7 @@ void CarClient::hinderFilter(QByteArray &data)
     if (cmd == 59) {
         mApOnskad = data[2] != 0;
         mApVantar = false;
+        mApKorde = false;
         // Hinder inom sakta-avståndet (eller lidarn ser inte): autopiloten startar inte,
         // och föraren får veta varför. Förut skrevs AP-på tyst om till AP-av och
         // autopiloten startade av sig själv 3 s efter att det blivit fritt, även när
@@ -2147,6 +2192,21 @@ void CarClient::hinderFilter(QByteArray &data)
         if ((quint8)data[2] != NS_RC_MODE_CURRENT_BRAKE) {
             skala(3);
         }
+    }
+}
+
+// Styrkortets tillstånd (CMD_GET_STATE, ap_rad > 0 = autopiloten kör). Har autopiloten kört
+// och stannat utan att lidarn stoppat den är rutten klar (eller styrkortet har stängt av den):
+// då ska lidarstoppet inte starta den igen. Förut kördes hela rutten en gång till, utan att
+// någon tryckt på något, när någon gått förbi den färdiga roboten (granskningen 2026-12-22).
+void CarClient::apLageMottaget(quint8 id, CAR_STATE state)
+{
+    (void)id;
+    if (state.ap_rad > 0.0) {
+        mApKorde = true;
+    } else if (mApKorde && !mApVantar) {
+        mApKorde = false;
+        mApOnskad = false;
     }
 }
 
